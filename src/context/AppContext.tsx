@@ -2690,7 +2690,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const round = previous.round + 1;
       entry = {
         ...makeLog(`นัดงาน Onsite รอบที่ ${round} (${change.date})`, actor.name, actor.role,
-          `ช่วง: ${change.timeSlot} | ช่าง: ${change.techs.join(', ')}`),
+          [change.routeZone, `ช่วง: ${change.timeSlot}`, `ช่าง: ${change.techs.join(', ')}`].filter(Boolean).join(' | ')),
         onsite_followup: {
           ...previous, status: 'scheduled', round
         }
@@ -2703,6 +2703,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } : {
         scheduled_date: change.date,
         scheduled_time_slot: change.timeSlot,
+        ...(change.routeZone && { dispatch_route_zone: change.routeZone }),
         assigned_techs: change.techs,
         assigned_onsite_tech: change.techs[0],
         assigned_at: now,

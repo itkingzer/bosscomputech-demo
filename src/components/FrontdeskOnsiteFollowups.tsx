@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { useApp } from '../context/AppContext';
 import { useDepartmentReadOnly } from '../context/DepartmentAccess';
 import { formatDateDMY, getLocalDateStr, type ActivityLog, type UserAccount } from '../types';
-import { getOnsiteFollowup, type OnsiteFollowupTarget } from '../utils/onsiteFollowup';
+import { getOnsiteFollowup, type OnsiteFollowupReport, type OnsiteFollowupTarget } from '../utils/onsiteFollowup';
 import { Modal, modalInputClass, modalLabelClass, modalPrimaryBtnClass, modalSecondaryBtnClass } from './ui/Modal';
 
 interface FollowupJob {
@@ -12,9 +12,10 @@ interface FollowupJob {
   logs?: ActivityLog[] | null;
 }
 
-export function FrontdeskOnsiteFollowups({ technicians, onSaved }: {
+export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch }: {
   technicians: UserAccount[];
   onSaved: (message: string) => void;
+  onOpenDispatch: (targets: OnsiteFollowupTarget[], report: OnsiteFollowupReport) => void;
 }) {
   const { items, orders, repairTickets, projects, saveOnsiteFollowup } = useApp();
   const readOnly = useDepartmentReadOnly();
@@ -52,7 +53,7 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved }: {
     )
   ];
 
-  const groups = new Map<string, { report: NonNullable<ReturnType<typeof getOnsiteFollowup>>; jobs: FollowupJob[] }>();
+  const groups = new Map<string, { report: OnsiteFollowupReport; jobs: FollowupJob[] }>();
   for (const job of jobs) {
     const report = getOnsiteFollowup(job.logs, job.target.kind === 'project' ? job.target.visitId : undefined);
     if (report?.status !== 'awaiting_schedule') continue;
@@ -99,12 +100,16 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved }: {
             <p className="text-sm">รอบที่ {report.round} ไม่เสร็จ · แจ้งโดย {report.reported_by} · {formatDateDMY(report.reported_date)}</p>
             <p className="whitespace-pre-wrap break-words text-sm">{report.report_note}</p>
             <button type="button" disabled={readOnly} className={modalPrimaryBtnClass} onClick={() => {
+              if (groupJobs[0].target.kind !== 'project') {
+                onOpenDispatch(groupJobs.map(job => job.target), report);
+                return;
+              }
               setSelectedId(report.report_id);
               setDate(report.reported_date >= getLocalDateStr() ? getLocalDateStr(1) : getLocalDateStr());
               setTimeSlot('ทั้งวัน');
               setTechs([]);
               setError('');
-            }}>นัดงานรอบที่ {report.round + 1}</button>
+            }}>{groupJobs[0].target.kind === 'project' ? 'นัดงาน' : 'ส่งงาน'}รอบที่ {report.round + 1}</button>
           </article>
         ))}
       </div>

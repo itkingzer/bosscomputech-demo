@@ -6,7 +6,9 @@ export type OnsiteFollowupTarget =
 
 export type OnsiteFollowupChange =
   | { kind: 'report'; note: string; reportId: string }
-  | { kind: 'schedule'; reportId: string; date: string; timeSlot: string; techs: string[] };
+  | { kind: 'schedule'; reportId: string; date: string; timeSlot: string; techs: string[]; routeZone?: string };
+
+export type OnsiteFollowupReport = NonNullable<ReturnType<typeof getOnsiteFollowup>>;
 
 export function getOnsiteFollowup(logs: ActivityLog[] | null | undefined, visitId?: string) {
   if (!logs) return;

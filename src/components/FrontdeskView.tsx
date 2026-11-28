@@ -30,7 +30,7 @@ import { RepairReceiptPrintModal } from './RepairReceiptPrintModal';
 import { RepairIntakeModal } from './RepairIntakeModal';
 import { FrontdeskRepairQuotation } from './FrontdeskRepairQuotation';
 import { FrontdeskOnsiteFollowups } from './FrontdeskOnsiteFollowups';
-import { awaitsOnsiteFollowup } from '../utils/onsiteFollowup';
+import { awaitsOnsiteFollowup, getOnsiteFollowup, type OnsiteFollowupReport, type OnsiteFollowupTarget } from '../utils/onsiteFollowup';
 import { OnsiteDailyReportPrintModal, OnsiteCompletedReportRow } from './OnsiteDailyReportPrintModal';
 import type { MorningBriefingRow } from './MorningBriefingPrintModal';
 import { OnsiteDispatchRosterModal } from './OnsiteDispatchRosterModal';
@@ -298,7 +298,7 @@ export const FrontdeskView: React.FC = () => {
     currentUser, users, orders, items, repairTickets, projects,
     createOnsiteServiceCall,
     assignOnsite, confirmCustomerPickup, updateOrderRoute,
-    selfPickupRepairTicket, dispatchRepairReturnOnsite, queueRepairTicketForDispatch,
+    selfPickupRepairTicket, dispatchRepairReturnOnsite, queueRepairTicketForDispatch, saveOnsiteFollowup,
     updateOrderDeliveryDate, updateRepairTicketDueDate,
     scheduleSiteVisit,
     scheduleItemDispatch, unscheduleItemDispatch,
@@ -932,11 +932,13 @@ export const FrontdeskView: React.FC = () => {
     handleUpdateVehiclePlate(teamKey, vehiclePlate);
     setCustomTeamBlocks(prev => (prev.some(b => b.teamKey === teamKey) ? prev : [...prev, { teamKey, techs, vehiclePlate }]));
   };
-  const [scheduleTarget, setScheduleTarget] = useState<
+  type ScheduleTarget = (
     | { kind: 'item'; item: Item; title: string; subtitle: string; defaultRoute: string }
     | { kind: 'repair'; ticket: RepairTicket; title: string; subtitle: string; defaultRoute: string }
-    | null
-  >(null);
+  ) & { followup?: OnsiteFollowupReport };
+  const [scheduleTarget, setScheduleTarget] = useState<ScheduleTarget | null>(null);
+  const getFollowupMinDate = (report: OnsiteFollowupReport) =>
+    getLocalDateStr(report.reported_date >= getLocalDateStr() ? 1 : 0);
   const [schedDate, setSchedDate] = useState<string>(() => getLocalDateStr(1));
   const [schedTimeSlot, setSchedTimeSlot] = useState<'เช้า' | 'บ่าย' | 'ทั้งวัน'>('ทั้งวัน');
   const ROUTE_ZONE_OPTIONS = Object.values(ROUTE_DEFINITIONS).map(r => r.name);
@@ -1164,16 +1166,15 @@ export const FrontdeskView: React.FC = () => {
   const rosterOrder = rosterOrderId ? orders.find(order => order.id === rosterOrderId) : undefined;
 
   const openScheduleJobModal = (
-    target:
-      | { kind: 'item'; item: Item; title: string; subtitle: string; defaultRoute: string }
-      | { kind: 'repair'; ticket: RepairTicket; title: string; subtitle: string; defaultRoute: string },
+    target: ScheduleTarget,
     groupItems?: Item[]
   ) => {
     const selected = target.kind === 'item' ? groupItems || [target.item] : [];
     setSchedItems(selected);
     setSchedItemIds(selected.map(item => item.id));
     setScheduleTarget(target);
-    setSchedDate(rosterDate || getLocalDateStr(1));
+    const minDate = target.followup ? getFollowupMinDate(target.followup) : '';
+    setSchedDate(rosterDate && rosterDate >= minDate ? rosterDate : minDate || getLocalDateStr(1));
     setSchedTimeSlot('ทั้งวัน');
     let autoRoute = target.defaultRoute;
     if (target.kind === 'repair') {
@@ -1186,13 +1187,37 @@ export const FrontdeskView: React.FC = () => {
       const rc = prj?.route_code || ord?.route_code || (dist ? getRouteByDistrict(dist) : 'route_5');
       autoRoute = ROUTE_DEFINITIONS[rc]?.name || ROUTE_DEFINITIONS.route_5.name;
     }
+    const previousZone = target.kind === 'repair' ? target.ticket.dispatch_route_zone : target.item.dispatch_route_zone;
+    if (target.followup && previousZone && ROUTE_ZONE_OPTIONS.includes(previousZone)) autoRoute = previousZone;
     setSchedRouteZone(ROUTE_ZONE_OPTIONS.includes(autoRoute) ? autoRoute : ROUTE_DEFINITIONS.route_5.name);
     setSchedTechs([]);
   };
 
+  const openFollowupDispatch = (targets: OnsiteFollowupTarget[], followup: OnsiteFollowupReport) => {
+    const first = targets[0];
+    if (first?.kind === 'repair') {
+      const ticket = repairTickets.find(row => row.id === first.id);
+      if (!ticket) return;
+      openScheduleJobModal({
+        kind: 'repair', ticket, followup, title: ticket.ticket_no, subtitle: ticket.customer_name,
+        defaultRoute: ROUTE_DEFINITIONS.route_5.name
+      });
+    } else if (first?.kind === 'item') {
+      const ids = new Set(targets.filter(target => target.kind === 'item').map(target => target.id));
+      const members = items.filter(item => ids.has(item.id));
+      const item = members[0];
+      if (!item) return;
+      const order = orders.find(row => row.id === item.order_id);
+      openScheduleJobModal({
+        kind: 'item', item, followup, title: order?.bill_no || item.model_name,
+        subtitle: order?.customer_name || item.model_name, defaultRoute: ROUTE_DEFINITIONS.route_5.name
+      }, members);
+    }
+  };
+
   const handleConfirmScheduleJob = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!scheduleTarget || schedSaving) return;
+    if (!scheduleTarget || readOnly || schedSaving) return;
     if (schedTechs.length === 0) {
       alert(onsiteTechs.length ? 'กรุณาเลือกช่าง Onsite อย่างน้อย 1 คน' : 'ยังไม่มีช่าง Onsite ที่เปิดใช้งานในระบบ');
       return;
@@ -1204,11 +1229,21 @@ export const FrontdeskView: React.FC = () => {
       dispatch_route_zone: schedRouteZone,
       assigned_techs: schedTechs
     };
+    const followup = scheduleTarget.followup;
+    const scheduleFollowup = async (target: OnsiteFollowupTarget) => {
+      if (!followup || !await saveOnsiteFollowup(target, {
+        kind: 'schedule', reportId: followup.report_id, date: schedDate,
+        timeSlot: schedTimeSlot, techs: schedTechs, routeZone: schedRouteZone
+      })) throw new Error('Onsite follow-up is no longer available for scheduling');
+    };
+    const roundLabel = followup ? `รอบที่ ${followup.round + 1} ` : '';
     try {
       if (scheduleTarget.kind === 'item') {
         const selected = schedItems.filter(item => schedItemIds.includes(item.id));
         if (selected.length === 0) return;
-        const results = await Promise.allSettled(selected.map(item => scheduleItemDispatch(item.id, payload)));
+        const results = await Promise.allSettled(selected.map(item => followup
+          ? scheduleFollowup({ kind: 'item', id: item.id })
+          : scheduleItemDispatch(item.id, payload)));
         const failed = selected.filter((_, index) => results[index].status === 'rejected');
         if (failed.length) {
           const saved = new Set(selected.filter((_, index) => results[index].status === 'fulfilled').map(item => item.id));
@@ -1217,10 +1252,11 @@ export const FrontdeskView: React.FC = () => {
           showToast(`ลงตารางสำเร็จ ${selected.length - failed.length} รายการ · บันทึกไม่สำเร็จ ${failed.length} รายการ กรุณาตรวจสอบคิวก่อนลองใหม่`);
           return;
         }
-        showToast(`ลงตาราง ${selected.length} รายการ วันที่ ${formatDateDMY(schedDate)} เรียบร้อย`);
+        showToast(`ลงตาราง ${roundLabel}${selected.length} รายการ วันที่ ${formatDateDMY(schedDate)} เรียบร้อย`);
       } else {
-        await scheduleRepairDispatch(scheduleTarget.ticket.id, payload);
-        showToast(`ลงตารางส่งคืน ${scheduleTarget.ticket.ticket_no} วันที่ ${formatDateDMY(schedDate)} เรียบร้อย`);
+        if (followup) await scheduleFollowup({ kind: 'repair', id: scheduleTarget.ticket.id });
+        else await scheduleRepairDispatch(scheduleTarget.ticket.id, payload);
+        showToast(`ลงตารางส่งคืน ${roundLabel}${scheduleTarget.ticket.ticket_no} วันที่ ${formatDateDMY(schedDate)} เรียบร้อย`);
       }
       setScheduleTarget(null);
     } catch {
@@ -1387,7 +1423,7 @@ export const FrontdeskView: React.FC = () => {
     <div className="space-y-3 sm:space-y-6">
       {/* Toast */}
       <ToastBanner message={toast} onClose={() => setToast('')} />
-      <FrontdeskOnsiteFollowups technicians={onsiteTechs} onSaved={showToast} />
+      <FrontdeskOnsiteFollowups technicians={onsiteTechs} onSaved={showToast} onOpenDispatch={openFollowupDispatch} />
 
       {/* Header */}
       <div className="space-y-2.5 sm:space-y-4">
@@ -3013,7 +3049,14 @@ export const FrontdeskView: React.FC = () => {
                 {trackerTicket.scheduled_date && !awaitsOnsiteFollowup(trackerTicket.activity_logs) && (
                   <p>นัดส่งคืน {formatDateDMY(trackerTicket.scheduled_date)} · {trackerTicket.scheduled_time_slot || 'ทั้งวัน'}</p>
                 )}
-                {!trackerTicket.scheduled_date && !awaitsOnsiteFollowup(trackerTicket.activity_logs) && (
+                {awaitsOnsiteFollowup(trackerTicket.activity_logs) ? (
+                  <button type="button" disabled={readOnly} className={modalSecondaryBtnClass + ' mt-2'} onClick={() => {
+                    const report = getOnsiteFollowup(trackerTicket.activity_logs);
+                    if (report?.status !== 'awaiting_schedule') return;
+                    closeTracker();
+                    openFollowupDispatch([{ kind: 'repair', id: trackerTicket.id }], report);
+                  }}>ส่งงานรอบถัดไป</button>
+                ) : !trackerTicket.scheduled_date && (
                   <button type="button" disabled={readOnly || handoverSaving} onClick={confirmQueueForDispatch}
                     className={modalSecondaryBtnClass + ' mt-2'}>ลงตารางส่งคืน</button>
                 )}
@@ -3363,7 +3406,7 @@ export const FrontdeskView: React.FC = () => {
           onClose={() => { if (!schedSaving) setScheduleTarget(null); }}
           closeOnBackdrop={!schedSaving}
           closeOnEscape={!schedSaving}
-          title="ลงตารางวิ่งงานล่วงหน้า"
+          title={scheduleTarget.followup ? `ลงตารางวิ่งงาน รอบที่ ${scheduleTarget.followup.round + 1}` : 'ลงตารางวิ่งงานล่วงหน้า'}
           subtitle={`${scheduleTarget.title} • ${scheduleTarget.subtitle}`}
           icon={<Calendar className="size-5" aria-hidden="true" />}
           footer={
@@ -3384,6 +3427,12 @@ export const FrontdeskView: React.FC = () => {
           }
         >
           <form id="schedule-dispatch-form" onSubmit={handleConfirmScheduleJob} className="min-w-0 space-y-4">
+            {scheduleTarget.followup && (
+              <div className="space-y-1 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm dark:border-amber-500/40 dark:bg-amber-500/10">
+                <p className="font-bold">หมายเหตุจากรอบที่ {scheduleTarget.followup.round}</p>
+                <p className="whitespace-pre-wrap break-words">{scheduleTarget.followup.report_note}</p>
+              </div>
+            )}
 
             {/* ข้อมูลลูกค้า เบอร์โทร และสถานที่ส่งมอบ (ป้องกันลงคิวผิด) */}
             {(() => {
@@ -3462,6 +3511,7 @@ export const FrontdeskView: React.FC = () => {
                 <input disabled={readOnly}
                   type="date"
                   required
+                  min={scheduleTarget.followup ? getFollowupMinDate(scheduleTarget.followup) : undefined}
                   value={schedDate}
                   onChange={(e) => setSchedDate(e.target.value)}
                   className={modalInputClass}
