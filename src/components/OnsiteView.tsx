@@ -1547,6 +1547,13 @@ export const OnsiteView: React.FC = () => {
                         : `ส่งมอบ ติดตั้งเสร็จ และจบงาน (${group.items.length} เครื่อง)`}</span>
                     </button>
                   )}
+                  <OnsiteFollowupReport
+                    targets={group.items.map(item => ({ kind: 'item', id: item.id }))}
+                    round={followup?.round ?? 1}
+                    previousNote={followup?.report_note}
+                    disabled={savingDelivery || uploadingDeliveryProof || isConfirmingDelivery}
+                    onSaved={() => { closeModal(); notifyFollowupReported(); }}
+                  />
                   <button
                     disabled={readOnly || (savingDelivery || isConfirmingDelivery)}
                     onClick={() => {
@@ -1573,13 +1580,6 @@ export const OnsiteView: React.FC = () => {
                   <StepBadge step={3} label="ปิดงานส่งมอบ" active={false} />
                 </div>
 
-                <OnsiteFollowupReport
-                  targets={group.items.map(item => ({ kind: 'item', id: item.id }))}
-                  round={followup?.round ?? 1}
-                  previousNote={followup?.report_note}
-                  disabled={savingDelivery || uploadingDeliveryProof || isConfirmingDelivery}
-                  onSaved={() => { closeModal(); notifyFollowupReported(); }}
-                />
                 {/* Highlighted Schedule & Route Banner */}
                 {(firstItem.scheduled_date || firstItem.dispatch_route_zone || rMeta) && (
                   <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-300 dark:border-indigo-500/40 flex flex-wrap items-center justify-between gap-2">
@@ -1770,8 +1770,8 @@ export const OnsiteView: React.FC = () => {
             maxWidthClass="max-w-2xl"
             accentClass={isReturn ? 'border-cyan-500/40' : 'border-amber-500/40'}
             footer={
-              isReturn ? (
-                <div className="space-y-2">
+              <div className="space-y-2">
+                {isReturn ? (
                   <button disabled={readOnly || savingDelivery}
                     onClick={() => handleReturnConfirm(ticket.id, ticket.ticket_no)}
                     className="w-full py-3 bg-gradient-to-r from-cyan-600 to-cyan-700 hover:from-cyan-500 active:scale-95 text-white font-bold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/25 border border-white/20"
@@ -1779,6 +1779,23 @@ export const OnsiteView: React.FC = () => {
                     <CheckCircle className="w-4 h-4" />
                     <span>ส่งมอบเครื่องซ่อมเสร็จสิ้น (ปิดงาน)</span>
                   </button>
+                ) : (
+                  <button disabled={readOnly}
+                    onClick={() => { handleOpenPickupForJob(ticket); closeModal(); }}
+                    className="w-full px-5 py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 active:scale-95 text-black font-extrabold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 border border-white/20"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    <span>รับเครื่องกลับซ่อมที่ร้าน (ส่งเข้าคิวช่างซ่อม)</span>
+                  </button>
+                )}
+                <OnsiteFollowupReport
+                  targets={[{ kind: 'repair', id: ticket.id }]}
+                  round={followup?.round ?? 1}
+                  previousNote={followup?.report_note}
+                  disabled={savingDelivery}
+                  onSaved={() => { closeModal(); notifyFollowupReported(); }}
+                />
+                {isReturn && (
                   <button disabled={readOnly}
                     onClick={() => {
                       handleOpenNewServiceSheet({
@@ -1793,26 +1810,11 @@ export const OnsiteView: React.FC = () => {
                     <ClipboardList className="w-4 h-4 text-amber-600 dark:text-amber-400" />
                     <span>+ ออกใบ Service Sheet (บันทึกงานเพิ่ม / รับฝากหน้างาน)</span>
                   </button>
-                </div>
-              ) : (
-                <button disabled={readOnly}
-                  onClick={() => { handleOpenPickupForJob(ticket); closeModal(); }}
-                  className="w-full px-5 py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 active:scale-95 text-black font-extrabold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 border border-white/20"
-                >
-                  <Smartphone className="w-4 h-4" />
-                  <span>รับเครื่องกลับซ่อมที่ร้าน (ส่งเข้าคิวช่างซ่อม)</span>
-                </button>
-              )
+                )}
+              </div>
             }
           >
             <div className="space-y-4">
-              <OnsiteFollowupReport
-                targets={[{ kind: 'repair', id: ticket.id }]}
-                round={followup?.round ?? 1}
-                previousNote={followup?.report_note}
-                disabled={savingDelivery}
-                onSaved={() => { closeModal(); notifyFollowupReported(); }}
-              />
               {/* Highlighted Schedule & Route Banner */}
               {(ticket.scheduled_date || ticket.dispatch_route_zone || rMeta) && (
                 <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-300 dark:border-indigo-500/40 flex flex-wrap items-center gap-2">
@@ -2534,15 +2536,6 @@ export const OnsiteView: React.FC = () => {
                             {visitItems.length > 0 && ` • S/N ที่เบิก: ${visitItems.map(i => `${i.model_name} (${i.serial_number || 'รอ S/N'})`).join(', ')}`}
                           </div>
                           {awaitingFollowup && <p className="whitespace-pre-wrap break-words text-sm">{followup.report_note}</p>}
-                          {!awaitingFollowup && sv.visit_status !== 'completed' && (
-                            <OnsiteFollowupReport
-                              key={`${sv.id}:${followup?.round ?? 1}`}
-                              targets={[{ kind: 'project', id: activeProject.id, visitId: sv.id }]}
-                              round={followup?.round ?? 1}
-                              previousNote={followup?.report_note}
-                              onSaved={notifyFollowupReported}
-                            />
-                          )}
                           {!awaitingFollowup && sv.visit_status !== 'completed' && !canCompleteSiteVisit(sv) && (
                             <div className="text-[11px] text-amber-700 dark:text-amber-300">
                               {sv.prep_status === 'prepping' ? 'รอช่างเตรียมของให้ครบก่อนปิดรอบ' : 'รอจัดซื้อและสต๊อกปล่อยของก่อนปิดรอบ'}
@@ -2569,12 +2562,21 @@ export const OnsiteView: React.FC = () => {
                                     setTimeout(() => setToast(''), 4000);
                                   }
                                 }}
-                                className="px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-[11px] cursor-pointer flex items-center gap-1"
+                                className="flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
                               >
                                 <CheckCircle className="w-3.5 h-3.5" />
                                 <span>ปิดรอบเข้าไซต์นี้ (Complete Visit)</span>
                               </button>
                             </div>
+                          )}
+                          {!awaitingFollowup && sv.visit_status !== 'completed' && (
+                            <OnsiteFollowupReport
+                              key={`${sv.id}:${followup?.round ?? 1}`}
+                              targets={[{ kind: 'project', id: activeProject.id, visitId: sv.id }]}
+                              round={followup?.round ?? 1}
+                              previousNote={followup?.report_note}
+                              onSaved={notifyFollowupReported}
+                            />
                           )}
                         </div>
                       );
