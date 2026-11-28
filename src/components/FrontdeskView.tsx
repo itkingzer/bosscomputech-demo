@@ -1519,7 +1519,7 @@ export const FrontdeskView: React.FC = () => {
             <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span className="sm:hidden">จัดคิวส่ง</span>
             <span className="hidden sm:inline">2. จัดคิวส่งพรุ่งนี้</span>
-            <span className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-mono font-black ${
+            <span className={`hidden sm:inline px-2 py-0.5 rounded-full text-xs font-mono font-black ${
               activeTab === 'scheduler' ? 'bg-black/15 text-black' : 'bg-[#FF6B00]/20 text-[#C2410C] dark:text-[#FF6B00]'
             }`}>
               {unscheduledReadyItems.length + unscheduledReadyRepairs.length}
@@ -1548,7 +1548,7 @@ export const FrontdeskView: React.FC = () => {
             <PackageCheck className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
             <span className="sm:hidden">เช็คของ</span>
             <span className="hidden sm:inline">4. เช็คของพร้อมปล่อย</span>
-            <span className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-mono font-black ${
+            <span className={`hidden sm:inline px-2 py-0.5 rounded-full text-xs font-mono font-black ${
               activeTab === 'prep_ready' ? 'bg-black/15 text-black' : 'bg-sky-500/20 text-sky-700 dark:text-sky-300'
             }`}>
               {prepReadyOverviewItems.length}
@@ -1558,18 +1558,20 @@ export const FrontdeskView: React.FC = () => {
             type="button"
             onClick={() => setActiveTab('onsite_followups')}
             aria-pressed={activeTab === 'onsite_followups'}
-            className={`min-h-11 px-3 py-2 sm:min-h-[52px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap flex-shrink-0 ${activeTab === 'onsite_followups'
+            className={`px-3 py-2 sm:px-4 sm:py-3 sm:min-h-[52px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${activeTab === 'onsite_followups'
               ? 'bg-[#FF6B00] text-black shadow-md'
               : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/[0.06]'
               }`}
           >
-            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
-            <span>5. Onsite ไม่เสร็จ</span>
+            <AlertCircle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+            <span><span className="hidden sm:inline">5. </span>Onsite ไม่เสร็จ</span>
           </button>
           <button
             type="button"
             onClick={() => {
               setRosterDate(getLocalDateStr(1));
+              setReportDate(todayDateKey);
+              setReportShowAllDates(false);
               setActiveTab('onsite_summary');
             }}
             aria-pressed={activeTab === 'onsite_summary'}
@@ -1579,7 +1581,7 @@ export const FrontdeskView: React.FC = () => {
               }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span>6. สรุปงานพรุ่งนี้</span>
+            <span><span className="hidden sm:inline">6. </span>สรุปงานวันนี้</span>
           </button>
         </div>
       </div>
@@ -2344,24 +2346,6 @@ export const FrontdeskView: React.FC = () => {
       {/* ===================== ONSITE SUMMARY & PROJECT PROGRESS TAB ===================== */}
       {activeTab === 'onsite_summary' && (
         <div className="space-y-5">
-          <QueueSection
-            icon={<Calendar className="size-5" />}
-            title={`สรุปงานพรุ่งนี้ · ${formatDateDMY(rosterDate)}`}
-            count={dailyRosterGroups.length}
-            accent="sky"
-            emptyText="ยังไม่มีงานลงตารางสำหรับพรุ่งนี้"
-          >
-            <ul className="grid gap-2 md:grid-cols-2">
-              {dailyRosterGroups.map(({ key, refNo, rows }) => (
-                <li key={key} className="min-w-0 space-y-1 rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-white/[0.04]">
-                  <p className="break-words font-bold">{refNo} · {rows[0].customerName}</p>
-                  {[...new Set(rows.map(row => `${row.timeSlot} · ${row.techs.join(', ') || 'ยังไม่มอบหมายช่าง'}`))].map(schedule => (
-                    <p key={schedule} className="break-words text-xs text-slate-600 dark:text-slate-300">{schedule}</p>
-                  ))}
-                </li>
-              ))}
-            </ul>
-          </QueueSection>
           {/* Top Summary & Filter Bar */}
           <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
@@ -2496,6 +2480,24 @@ export const FrontdeskView: React.FC = () => {
                 })}
               </div>
             </div>
+          </QueueSection>
+          <QueueSection
+            icon={<Calendar className="size-5" />}
+            title={`สรุปงานพรุ่งนี้ · ${formatDateDMY(rosterDate)}`}
+            count={dailyRosterGroups.length}
+            accent="sky"
+            emptyText="ยังไม่มีงานลงตารางสำหรับพรุ่งนี้"
+          >
+            <ul className="grid gap-2 md:grid-cols-2">
+              {dailyRosterGroups.map(({ key, refNo, rows }) => (
+                <li key={key} className="min-w-0 space-y-1 rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-white/[0.04]">
+                  <p className="break-words font-bold">{refNo} · {rows[0].customerName}</p>
+                  {[...new Set(rows.map(row => `${row.timeSlot} · ${row.techs.join(', ') || 'ยังไม่มอบหมายช่าง'}`))].map(schedule => (
+                    <p key={schedule} className="break-words text-xs text-slate-600 dark:text-slate-300">{schedule}</p>
+                  ))}
+                </li>
+              ))}
+            </ul>
           </QueueSection>
           <Modal
             open={Boolean(selectedCompletedGroup)}

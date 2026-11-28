@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { AlertCircle } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { useDepartmentReadOnly } from '../context/DepartmentAccess';
 import { formatDateDMY, getLocalDateStr, type ActivityLog, type UserAccount } from '../types';
@@ -98,11 +99,17 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch 
   }
 
   return (
-    <section aria-label="งาน Onsite ที่ต้องนัดต่อ" className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-500/40 dark:bg-amber-500/10">
-      <h2 className="font-extrabold">งาน Onsite ไม่เสร็จ · รอนัดทำต่อ ({groups.size})</h2>
-      {!groups.size && <p className="text-sm text-slate-600 dark:text-slate-300">ไม่มีงาน Onsite ที่รอนัดทำต่อ</p>}
+    <section aria-label="งาน Onsite ที่ต้องนัดต่อ" className="space-y-3 rounded-3xl border border-slate-200 bg-slate-50/60 p-4 dark:border-white/[0.08] dark:bg-white/[0.02] sm:p-5">
+      <h2 className="flex items-center gap-2.5 text-sm font-bold text-slate-900 dark:text-white sm:text-base">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-xl border-l-4 border-amber-500 bg-white dark:bg-white/[0.05]">
+          <AlertCircle className="size-5" aria-hidden="true" />
+        </span>
+        <span className="flex-1">งาน Onsite ไม่เสร็จ · รอนัดทำต่อ</span>
+        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs font-bold text-slate-600 dark:bg-white/[0.08] dark:text-slate-300">{groups.size}</span>
+      </h2>
+      {!groups.size && <p className="py-3 text-center text-xs italic text-slate-600 dark:text-slate-400">ไม่มีงาน Onsite ที่รอนัดทำต่อ</p>}
       {[...groupsByTechnician].sort(([a], [b]) => a.localeCompare(b, 'th')).map(([technician, technicianJobs]) => (
-        <section key={technician} className="space-y-2 border-t border-amber-200 pt-3 dark:border-amber-500/25">
+        <section key={technician} className="space-y-2 border-t border-slate-200 pt-3 dark:border-white/[0.08]">
           <h3 className="flex flex-wrap items-center gap-2 break-words font-bold">
             {technician}
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900 dark:bg-amber-900/60 dark:text-amber-100">
@@ -111,7 +118,7 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch 
           </h3>
           <div className="grid gap-3 md:grid-cols-2">
             {technicianJobs.map(({ report, jobs: groupJobs }) => (
-              <article key={report.report_id} className="min-w-0 space-y-2 break-words rounded-xl bg-white p-3 dark:bg-slate-900">
+              <article key={report.report_id} className="min-w-0 space-y-2 break-words rounded-xl border border-slate-200 bg-white p-3 dark:border-white/10 dark:bg-white/[0.04]">
                 <h4 className="font-bold">{groupJobs[0].title}</h4>
                 <p className="text-sm">{groupJobs.map(job => job.detail).join(' · ')}</p>
                 <p className="text-sm">รอบที่ {report.round} ไม่เสร็จ · {formatDateDMY(report.reported_date)}</p>
