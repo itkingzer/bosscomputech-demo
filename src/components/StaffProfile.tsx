@@ -3,7 +3,7 @@ import { BriefcaseBusiness, Camera, ContactRound, UserRound } from 'lucide-react
 import { useApp } from '../context/AppContext';
 import { blobToDataUrl, compressEvidenceImage } from '../services/imageStorageService';
 import type { UserAccount } from '../types';
-import { formatEmploymentDate, getRoleDisplayName, getWorkPositions } from '../utils/domainHelpers';
+import { formatEmploymentDate, getRoleDisplayName, getUserRoleDisplayName, getWorkPositions } from '../utils/domainHelpers';
 import { Modal, modalInputClass, modalLabelClass, modalPrimaryBtnClass } from './ui/Modal';
 
 export function StaffAvatar({ user, className = 'size-10' }: {
@@ -96,7 +96,9 @@ export function MyStaffProfile({ user, onClose }: { user: UserAccount; onClose: 
   if (phone.trim() !== (user.phone ?? '')) updates.phone = phone.trim();
   if (address.trim() !== (user.address ?? '')) updates.address = address.trim() || null;
   const dirty = Object.keys(updates).length > 0;
-  const positions = getWorkPositions(user).map(getRoleDisplayName).join(', ');
+  const positions = getWorkPositions(user)
+    .map(role => role === user.role ? getUserRoleDisplayName(user) : getRoleDisplayName(role))
+    .join(', ');
   const sections = [
     { id: 'profile', label: 'ข้อมูลทั่วไป', icon: UserRound },
     { id: 'contact', label: 'ข้อมูลติดต่อ', icon: ContactRound },

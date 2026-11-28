@@ -90,7 +90,7 @@ export const ROLE_OPTIONS: { value: UserRole; label: string }[] = [
   { value: 'onsite', label: 'ช่าง Onsite' },
   { value: 'repair', label: 'ช่างซ่อมในร้าน' },
   { value: 'hr', label: 'บุคคล (HR)' },
-  { value: 'admin', label: 'Super Admin' },
+  { value: 'admin', label: 'Admin' },
 ];
 
 export const getRoleDisplayName = (role: string): string => {
@@ -102,6 +102,9 @@ export const getRoleDisplayName = (role: string): string => {
 
 export const canConfigureSupabase = (user: UserAccount | null): boolean =>
   user?.role === 'admin' && user.is_superadmin === true;
+
+export const getUserRoleDisplayName = (user: UserAccount): string =>
+  canConfigureSupabase(user) ? 'Super Admin' : getRoleDisplayName(user.role);
 
 export const getWorkPositions = (user: UserAccount): UserRole[] =>
   [...new Set([user.role, ...(user.work_positions ?? [])])];

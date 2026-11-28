@@ -136,6 +136,7 @@ interface AppContextType {
   manageStaff: (input: { action: 'save' | 'invite-admin'; id?: string; name: string; username: string; password: string; role: UserAccount['role']; work_positions: UserAccount['role'][] }
     | { action: 'set-active'; id: string; active: boolean }
     | { action: 'update-profile'; id: string; profile: Partial<UserAccount> }
+    | { action: 'grant-superadmin'; id: string }
     | { action: 'delete'; id: string }) => Promise<string | null>;
   requestPasswordReset: (email: string) => Promise<string | null>;
   passwordRecovery: 'checking' | 'ready' | 'invalid' | 'complete' | null;
@@ -504,6 +505,17 @@ interface AppContextType {
 
 const STAFF_DIRECTORY_COLUMNS = 'id,username,name,nickname,role,assigned_route,is_active,department,phone,email,address,badge,avatar,profile_details,employment_start_date,work_positions,auth_user_id,auth_invite_pending';
 
+async function loadStaffDirectory(client: SupabaseClient, signal?: AbortSignal) {
+  const usersQuery = client.from('users').select(STAFF_DIRECTORY_COLUMNS).order('created_at', { ascending: true });
+  const levelsQuery = client.rpc('boss_staff_superadmin_ids');
+  const [{ data }, { data: levelIds }] = await Promise.all([
+    (signal ? usersQuery.abortSignal(signal) : usersQuery).throwOnError(),
+    signal ? levelsQuery.abortSignal(signal) : levelsQuery
+  ]);
+  const superadminIds = new Set<string>(levelIds ?? []);
+  return (data as UserAccount[]).map(user => ({ ...user, is_superadmin: superadminIds.has(user.id) }));
+}
+
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -804,14 +816,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else if (table === 'users') {
           const canReadDirectory = staffProfile.role === 'admin' || staffProfile.role === 'hr'
             || staffProfile.work_positions?.includes('hr');
-          const query = canReadDirectory
-            ? client.from('users').select(STAFF_DIRECTORY_COLUMNS).order('created_at', { ascending: true })
-            : client.rpc('boss_assignment_directory');
-          const { data } = await query.abortSignal(signal).throwOnError();
-          if (!signal.aborted && data) {
-            const refreshedUsers = data as UserAccount[];
-            setUsers(refreshedUsers);
-          }
+          const data = canReadDirectory
+            ? await loadStaffDirectory(client, signal)
+            : (await client.rpc('boss_assignment_directory').abortSignal(signal).throwOnError()).data as UserAccount[] | null;
+          if (!signal.aborted && data) setUsers(data);
         } else if (table === 'contracts') {
           const [{ data: cData }, { data: ciData }] = await Promise.all([
             client.from('contracts').select('*').order('created_at', { ascending: false }).abortSignal(signal).throwOnError(),
@@ -969,9 +977,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const manageStaff: AppContextType['manageStaff'] = async input => {
     if (!supabaseClient || !currentUser) return 'กรุณาเข้าสู่ระบบก่อน';
+    if (input.action === 'grant-superadmin') {
+      const { data, error } = await supabaseClient.rpc('boss_grant_staff_superadmin', { target_id: input.id });
+      if (error) return error.code === '42501' ? 'เฉพาะ Super Admin เท่านั้นที่มอบสิทธิ์นี้ได้' : error.message;
+      if (!data) return 'บัญชีนี้ต้องเป็น Admin ที่เปิดใช้งานและยืนยันการเข้าสู่ระบบแล้ว';
+      setUsers(previous => previous.map(user => user.id === input.id ? { ...user, is_superadmin: true } : user));
+      return null;
+    }
     const error = await runStaffFunction(supabaseClient, input);
-    const { data } = await supabaseClient.from('users').select(STAFF_DIRECTORY_COLUMNS).order('created_at', { ascending: true });
-    if (data) setUsers(data as UserAccount[]);
+    const directory = await loadStaffDirectory(supabaseClient).catch(() => null);
+    if (directory) setUsers(directory);
     return error;
   };
 

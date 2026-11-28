@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Plus, Search, ShieldCheck, Trash2, Users } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { UserAccount, UserRole } from '../types';
-import { getRoleDisplayName } from '../utils/domainHelpers';
+import { canConfigureSupabase, getRoleDisplayName, getUserRoleDisplayName } from '../utils/domainHelpers';
 import { Modal } from './ui/Modal';
 
 const roles: UserRole[] = ['sales', 'accounting', 'finance', 'prep', 'frontdesk', 'onsite', 'repair', 'hr'];
@@ -13,7 +13,7 @@ const primaryClass = 'inline-flex min-h-11 items-center justify-center gap-2 rou
 export function OnlineStaffManagement({ onClose }: { onClose?: () => void }) {
   const { users, currentUser, manageStaff } = useApp();
   const isAdmin = currentUser?.role === 'admin';
-  const isSuperadmin = isAdmin && currentUser?.is_superadmin === true;
+  const isSuperadmin = canConfigureSupabase(currentUser);
   const allowedRoles = roles.filter(value => isAdmin || value !== 'hr');
   const [formOpen, setFormOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -187,7 +187,7 @@ export function OnlineStaffManagement({ onClose }: { onClose?: () => void }) {
         <ul className="divide-y divide-slate-200 border-slate-200 dark:divide-slate-700 dark:border-slate-700">
           {visibleUsers.map(user => {
             const self = user.id === currentUser?.id || Boolean(user.auth_user_id && user.auth_user_id === currentUser?.auth_user_id);
-            const protectedAccount = self || (!isSuperadmin && user.role === 'admin')
+            const protectedAccount = self || canConfigureSupabase(user) || (!isSuperadmin && user.role === 'admin')
               || (!isAdmin && (user.role === 'hr' || user.work_positions?.includes('hr')));
             const status = user.is_active === false ? 'พักการใช้งาน'
               : user.auth_user_id ? 'ผูกบัญชีแล้ว' : 'ยังไม่ได้ตั้งรหัสผ่าน';
@@ -197,12 +197,19 @@ export function OnlineStaffManagement({ onClose }: { onClose?: () => void }) {
                   <strong className="block break-words">{user.name}</strong>
                   <div className="break-all text-sm text-slate-600 dark:text-slate-300">{user.username}</div>
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-xs">
-                    <span className="rounded-full bg-slate-200 px-2 py-0.5 dark:bg-slate-700">{getRoleDisplayName(user.role)}</span>
+                    <span className="rounded-full bg-slate-200 px-2 py-0.5 dark:bg-slate-700">{getUserRoleDisplayName(user)}</span>
                     <span>{self ? 'บัญชีของคุณ' : status}</span>
                   </div>
                 </div>
                 {!protectedAccount && <div className="flex flex-wrap gap-2">
                   <button type="button" className={buttonClass} disabled={busy} onClick={() => selectProfile(user)}>แก้ไข</button>
+                  {isSuperadmin && user.role === 'admin' && user.auth_user_id && user.is_active !== false && (
+                    <button type="button" className={buttonClass} disabled={busy} onClick={() => {
+                      if (window.confirm(`มอบสิทธิ์ Super Admin ให้ ${user.name} (${user.username})?`)) {
+                        void perform(() => manageStaff({ action: 'grant-superadmin', id: user.id }), 'มอบสิทธิ์ Super Admin แล้ว');
+                      }
+                    }}>มอบสิทธิ์ Super Admin</button>
+                  )}
                   <button type="button" className={buttonClass} disabled={busy} onClick={() => void perform(
                     () => manageStaff({ action: 'set-active', id: user.id, active: user.is_active === false }),
                     'เปลี่ยนสถานะการเข้าใช้งานแล้ว',
