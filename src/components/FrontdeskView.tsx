@@ -34,7 +34,7 @@ import { awaitsOnsiteFollowup } from '../utils/onsiteFollowup';
 import { OnsiteDailyReportPrintModal, OnsiteCompletedReportRow } from './OnsiteDailyReportPrintModal';
 import type { MorningBriefingRow } from './MorningBriefingPrintModal';
 import { OnsiteDispatchRosterModal } from './OnsiteDispatchRosterModal';
-import { toTelHref, worksInPosition } from '../utils/domainHelpers';
+import { isRepairReturnDispatched, toTelHref, worksInPosition } from '../utils/domainHelpers';
 
 // ---------------------------------------------------------------------------
 // Static option data
@@ -503,12 +503,13 @@ export const FrontdeskView: React.FC = () => {
       showToast('จัดสายรถและมอบหมายช่างส่งมอบเรียบร้อยแล้ว');
     } else if (dispatchTarget.type === 'repair') {
       if (!dispatchTicket) return;
-      if (dispatchDueDate !== (dispatchTicket.due_date || '')) {
-        await updateRepairTicketDueDate(dispatchTicket.id, dispatchDueDate);
+      try {
+        await dispatchRepairReturnOnsite(dispatchTicket.id, dispatchTechs, dispatchRoute, dispatchDueDate);
+        setDispatchTarget(null);
+        showToast('จัดสายรถและมอบหมายช่าง Onsite นำเครื่องส่งคืนลูกค้าเรียบร้อยแล้ว');
+      } catch {
+        showToast('จัดสายรถไม่สำเร็จ กรุณาตรวจสอบสถานะงานแล้วลองใหม่');
       }
-      await dispatchRepairReturnOnsite(dispatchTicket.id, dispatchTechs, dispatchRoute);
-      setDispatchTarget(null);
-      showToast('จัดสายรถและมอบหมายช่าง Onsite นำเครื่องส่งคืนลูกค้าเรียบร้อยแล้ว');
     }
   };
 
@@ -659,7 +660,8 @@ export const FrontdeskView: React.FC = () => {
   const pickupReadyTickets = useMemo(
     () => repairTickets.filter(t => {
       const lifecycle = t.repair_status || 'pending_check';
-      return lifecycle === 'ready_pickup' && t.status !== 'returned_closed' && !t.delivered_at;
+      return (lifecycle === 'ready_pickup' || (t.is_repair_return && isRepairReturnDispatched(t))) &&
+        lifecycle !== 'completed' && t.status !== 'returned_closed' && !t.delivered_at;
     }),
     [repairTickets]
   );
@@ -1297,6 +1299,7 @@ export const FrontdeskView: React.FC = () => {
 
   // --- Handover mode for self_pickup confirmation inside tracker ---
   const [handoverMode, setHandoverMode] = useState<'none' | 'self_pickup'>('none');
+  const [handoverSaving, setHandoverSaving] = useState(false);
 
   const resetHandover = () => {
     setHandoverMode('none');
@@ -1314,29 +1317,50 @@ export const FrontdeskView: React.FC = () => {
 
   // 1) ลูกค้ารับเองหน้าร้าน -> ปิดงานทันที
   const confirmSelfPickup = async () => {
-    if (!trackerTicket) return;
-    await selfPickupRepairTicket(trackerTicket.id);
-    closeTracker();
-    showToast('ลูกค้ารับเครื่องซ่อมเองที่หน้าร้าน — ปิดงานเรียบร้อยแล้ว');
+    if (!trackerTicket || readOnly || handoverSaving) return;
+    setHandoverSaving(true);
+    try {
+      await selfPickupRepairTicket(trackerTicket.id);
+      closeTracker();
+      showToast('ลูกค้ารับเครื่องซ่อมเองที่หน้าร้าน — ปิดงานเรียบร้อยแล้ว');
+    } catch {
+      showToast('ปิดงานไม่สำเร็จ กรุณาตรวจสอบสถานะงานแล้วลองใหม่');
+    } finally {
+      setHandoverSaving(false);
+    }
   };
 
   // 2) ส่งเข้าคิวจัดสายรถ (ให้ช่าง Onsite ส่งคืน) -> เปิด Modal ลงตารางวิ่งงานทันที
   const confirmQueueForDispatch = async () => {
-    if (!trackerTicket) return;
+    if (!trackerTicket || readOnly || handoverSaving) return;
     const targetTicket = trackerTicket;
-    await queueRepairTicketForDispatch(targetTicket.id);
-    closeTracker();
-    openScheduleJobModal({
-      kind: 'repair',
-      ticket: targetTicket,
-      title: `${targetTicket.ticket_no} — ${targetTicket.device_model || 'เครื่องซ่อม'}`,
-      subtitle: targetTicket.customer_name,
-      defaultRoute: 'สาย 1 ในเมือง'
-    });
+    setHandoverSaving(true);
+    try {
+      if (!isRepairReturnDispatched(targetTicket)) await queueRepairTicketForDispatch(targetTicket.id);
+      closeTracker();
+      openScheduleJobModal({
+        kind: 'repair',
+        ticket: targetTicket,
+        title: `${targetTicket.ticket_no} — ${targetTicket.device_model || 'เครื่องซ่อม'}`,
+        subtitle: targetTicket.customer_name,
+        defaultRoute: 'สาย 1 ในเมือง'
+      });
+    } catch {
+      showToast('ส่งเข้าคิวจัดสายรถไม่สำเร็จ กรุณาตรวจสอบสถานะงานแล้วลองใหม่');
+    } finally {
+      setHandoverSaving(false);
+    }
   };
 
 
   const renderLifecycleBadge = (t: RepairTicket) => {
+    if (isRepairReturnDispatched(t)) {
+      return (
+        <span className="rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 text-xs font-bold text-cyan-800 dark:text-cyan-200">
+          {awaitsOnsiteFollowup(t.activity_logs) ? 'รอนัด Onsite รอบถัดไป' : 'ส่งช่าง Onsite แล้ว'}
+        </span>
+      );
+    }
     const lifecycle: RepairLifecycleStatus = t.repair_status || 'pending_check';
     const meta = REPAIR_LIFECYCLE_META[lifecycle];
     const isRma = (t.service_type || 'in_house_repair') === 'rma_claim';
@@ -1988,12 +2012,8 @@ export const FrontdeskView: React.FC = () => {
                   phone={t.customer_phone}
                   routeCode={t.route_code}
                   itemSummary={`ช่างซ่อม: ${t.repaired_by || 'ไม่ระบุ'} • S/N: ${t.walkin_sn || '-'}`}
-                  statusBadge={
-                    <span className="text-[10px] font-bold px-2 py-1 rounded-lg border bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border-emerald-500/30 shrink-0">
-                      พร้อมส่งคืน
-                    </span>
-                  }
-                  actionLabel="โทรตามลูกค้า · พิมพ์ใบรับ · ปิดงาน"
+                  statusBadge={renderLifecycleBadge(t)}
+                  actionLabel={isRepairReturnDispatched(t) ? 'ดูคิวส่งคืน' : 'โทรตามลูกค้า · พิมพ์ใบรับ · ปิดงาน'}
                   actionIcon={<CheckCircle2 className="w-4 h-4" />}
                   onOpen={() => openTracker(t.id)}
                 />
@@ -2987,7 +3007,19 @@ export const FrontdeskView: React.FC = () => {
             )}
 
             {/* ===== Handover panel (ready_pickup) ===== */}
-            {trackerTicket.repair_status === 'ready_pickup' && (
+            {isRepairReturnDispatched(trackerTicket) && (
+              <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/5 p-3 text-sm">
+                <p className="font-bold">{awaitsOnsiteFollowup(trackerTicket.activity_logs) ? 'รอนัด Onsite รอบถัดไป' : 'ส่งช่าง Onsite แล้ว'}</p>
+                {trackerTicket.scheduled_date && !awaitsOnsiteFollowup(trackerTicket.activity_logs) && (
+                  <p>นัดส่งคืน {formatDateDMY(trackerTicket.scheduled_date)} · {trackerTicket.scheduled_time_slot || 'ทั้งวัน'}</p>
+                )}
+                {!trackerTicket.scheduled_date && !awaitsOnsiteFollowup(trackerTicket.activity_logs) && (
+                  <button type="button" disabled={readOnly || handoverSaving} onClick={confirmQueueForDispatch}
+                    className={modalSecondaryBtnClass + ' mt-2'}>ลงตารางส่งคืน</button>
+                )}
+              </div>
+            )}
+            {trackerTicket.repair_status === 'ready_pickup' && !isRepairReturnDispatched(trackerTicket) && (
               <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-3 animate-modal-pop">
                 <p className="text-sm font-black text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
                   <PackageCheck className="w-4 h-4" /> เครื่องซ่อมเสร็จแล้ว — เลือกวิธีส่งคืนลูกค้า
@@ -2995,7 +3027,7 @@ export const FrontdeskView: React.FC = () => {
 
                 {handoverMode === 'none' && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <button disabled={readOnly}
+                    <button disabled={readOnly || handoverSaving}
                       type="button"
                       onClick={() => setHandoverMode('self_pickup')}
                       className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] text-left hover:border-emerald-500/50 transition-all active:scale-[0.98]"
@@ -3006,7 +3038,7 @@ export const FrontdeskView: React.FC = () => {
                         <span className="block text-[11px] text-slate-500 dark:text-slate-400">ปิดงานทันที · บันทึกผู้ส่งคืน "รับเองหน้าร้าน"</span>
                       </span>
                     </button>
-                    <button disabled={readOnly}
+                    <button disabled={readOnly || handoverSaving}
                       type="button"
                       onClick={confirmQueueForDispatch}
                       className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] text-left hover:border-[#FF6B00]/50 transition-all active:scale-[0.98]"
@@ -3026,10 +3058,10 @@ export const FrontdeskView: React.FC = () => {
                       ยืนยันว่าลูกค้ามารับเครื่องที่หน้าร้านแล้ว ระบบจะปิดงานและย้ายเข้า <b>ประวัติงานที่เสร็จสิ้น</b> ทันที
                     </p>
                     <div className="flex flex-wrap gap-2">
-                      <button type="button" onClick={resetHandover} className={modalSecondaryBtnClass}>
+                      <button type="button" disabled={handoverSaving} onClick={resetHandover} className={modalSecondaryBtnClass}>
                         <X className="w-4 h-4" /> ยกเลิก
                       </button>
-                      <button disabled={readOnly} type="button" onClick={confirmSelfPickup} className={modalPrimaryBtnClass}>
+                      <button disabled={readOnly || handoverSaving} type="button" onClick={confirmSelfPickup} className={modalPrimaryBtnClass}>
                         <CheckCircle2 className="w-4 h-4" /> ยืนยันลูกค้ารับเอง (ปิดงานทันที)
                       </button>
                     </div>

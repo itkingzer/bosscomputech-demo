@@ -195,3 +195,6 @@ export const isSerialDuplicate = (
     (i) => i.id !== excludeItemId && (i.serial_number || '').trim().toLowerCase() === sn
   );
 };
+export function isRepairReturnDispatched(ticket: { status: string }) {
+  return ticket.status === 'dispatched_onsite' || ticket.status === 'on_delivery';
+}

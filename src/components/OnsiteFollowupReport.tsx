@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { useDepartmentReadOnly } from '../context/DepartmentAccess';
 import { newUuid } from '../utils/domainHelpers';
 import type { OnsiteFollowupTarget } from '../utils/onsiteFollowup';
-import { modalInputClass, modalLabelClass, modalSecondaryBtnClass } from './ui/Modal';
+import { Modal, modalInputClass, modalLabelClass, modalSecondaryBtnClass } from './ui/Modal';
 
 const incompleteButtonClass = 'inline-flex min-h-11 items-center justify-center rounded-xl bg-red-900 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-red-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -47,16 +47,18 @@ export function OnsiteFollowupReport({ targets, round, previousNote, onSaved, di
     <div className="space-y-2">
       {readOnly ? children : (
         <fieldset disabled={saving} className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2">
-          <button type="button" className={incompleteButtonClass} disabled={disabled} aria-expanded={open}
-            onClick={() => setOpen(value => !value)}>งานไม่เสร็จ</button>
+          <button type="button" className={incompleteButtonClass} disabled={disabled} aria-haspopup="dialog"
+            onClick={() => setOpen(true)}>งานไม่เสร็จ</button>
           {children}
         </fieldset>
       )}
       {!readOnly && open && (
-        <form onSubmit={submit} className="max-h-[35dvh] space-y-2 overflow-y-auto rounded-xl border border-red-200 p-3 dark:border-red-800">
+        <Modal open title={`งานไม่เสร็จ รอบที่ ${round}`} maxWidthClass="max-w-md" lockScroll={false}
+          accentClass="border-red-900/40" closeOnBackdrop={!saving} onClose={() => { if (!saving) setOpen(false); }}>
+        <form onSubmit={submit} className="space-y-3">
           <label className={modalLabelClass}>
-            หมายเหตุงานไม่เสร็จ รอบที่ {round}
-            <textarea className={modalInputClass} rows={3} required maxLength={1000} disabled={saving}
+            หมายเหตุงานไม่เสร็จ
+            <textarea autoFocus className={modalInputClass} rows={4} required maxLength={1000} disabled={saving}
               value={note} onChange={event => setNote(event.target.value)} />
           </label>
           {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
@@ -68,6 +70,7 @@ export function OnsiteFollowupReport({ targets, round, previousNote, onSaved, di
             </button>
           </div>
         </form>
+        </Modal>
       )}
       {!open && <p className="text-xs font-semibold">เข้าทำรอบที่ {round}</p>}
       {previousNote && <p className="max-h-20 overflow-y-auto whitespace-pre-wrap break-words text-xs">หมายเหตุรอบก่อน: {previousNote}</p>}

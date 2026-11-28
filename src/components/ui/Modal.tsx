@@ -1,5 +1,5 @@
 import { ModalBackdrop } from './ModalBackdrop';
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
@@ -59,6 +59,7 @@ export const Modal: React.FC<ModalProps> = ({
     children,
     footer,
 }) => {
+    const panelRef = useRef<HTMLDivElement>(null);
     // Lock background scroll while open.
     useEffect(() => {
         if (!open || !lockScroll) return;
@@ -73,7 +74,9 @@ export const Modal: React.FC<ModalProps> = ({
     useEffect(() => {
         if (!open || !closeOnEscape) return;
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') onClose();
+            if (e.key !== 'Escape') return;
+            const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+            if (panelRef.current?.closest('[role="dialog"]') === dialogs[dialogs.length - 1]) onClose();
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
@@ -90,6 +93,7 @@ export const Modal: React.FC<ModalProps> = ({
             onDismiss={closeOnBackdrop ? onClose : undefined}
         >
             <div
+                ref={panelRef}
                 onClick={(e) => e.stopPropagation()}
                 className={`w-full ${maxWidthClass}
           max-h-[min(86dvh,calc(100dvh-1.5rem))]

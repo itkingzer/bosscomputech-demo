@@ -6,7 +6,7 @@ import { createClient, SupabaseClient, type User } from '@supabase/supabase-js';
 import { newUuid, isSerialDuplicate, isNonPrepCableOrConsumable, isServiceItem, canChangeDraftOrder, canConfigureSupabase } from '../utils/domainHelpers';
 import type { OrderDraftEdit, OrderHeaderEdit } from '../types';
 import { getLocalDateStr } from '../types';
-import { worksInPosition } from '../utils/domainHelpers';
+import { isRepairReturnDispatched, worksInPosition } from '../utils/domainHelpers';
 import { awaitsOnsiteFollowup, getOnsiteFollowup, type OnsiteFollowupChange, type OnsiteFollowupTarget } from '../utils/onsiteFollowup';
 
 const safeLoadJson = <T,>(key: string, fallback: T): T => {
@@ -344,6 +344,7 @@ interface AppContextType {
       dispatch_route_zone: string;
       assigned_techs: string[];
       route_code?: RouteCode;
+      due_date?: string | null;
       note?: string;
     }
   ) => Promise<void>;
@@ -390,7 +391,7 @@ interface AppContextType {
    * - status = 'awaiting_dispatch', is_repair_return = true
    * - บันทึก activity log: "ส่งเข้าคิวจัดสายรถเพื่อมอบหมายช่าง Onsite ส่งคืนลูกค้า โดย [ชื่อพนักงาน]"
    */
-  queueRepairTicketForDispatch: (ticketId: string) => void;
+  queueRepairTicketForDispatch: (ticketId: string) => Promise<void>;
   updateOrderDeliveryDate: (orderId: string, deliveryDate: string) => void;
   updateOrderRoute: (orderId: string, routeCode: RouteCode) => Promise<void>;
   updateOrderMap: (order: Order, changes: Pick<Order, 'delivery_map_url' | 'onsite_map_pin'>) => Promise<boolean>;
@@ -401,7 +402,7 @@ interface AppContextType {
    * - repair_status = 'completed', status = 'returned_closed', returned_by = 'รับเองหน้าร้าน'
    * - บันทึก activity log + ย้ายเข้า CompletedLogsView
    */
-  selfPickupRepairTicket: (ticketId: string, note?: string) => void;
+  selfPickupRepairTicket: (ticketId: string, note?: string) => Promise<void>;
   /**
    * มอบหมายช่าง Onsite นำเครื่องซ่อมที่ซ่อมเสร็จแล้วไปส่งคืนลูกค้า
    * - ตั้ง is_repair_return = true, assigned_techs, route_code, status = 'dispatched_onsite'
@@ -411,8 +412,8 @@ interface AppContextType {
     ticketId: string,
     techs: string[],
     routeCode?: RouteCode,
-    note?: string
-  ) => void;
+    dueDate?: string
+  ) => Promise<void>;
   /**
    * ช่าง Onsite ยืนยันส่งมอบเครื่องซ่อมคืนลูกค้าเสร็จสิ้น
    * - repair_status = 'completed', status = 'returned_closed', returned_by = ชื่อช่าง Onsite
@@ -2806,6 +2807,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const saveRepairHandover = async (ticket: RepairTicket, patch: Partial<RepairTicket>, entry: ActivityLog) => {
+    const changes = { ...patch, updated_at: new Date().toISOString(), activity_logs: appendLog(ticket.activity_logs, entry) };
+    let saved: RepairTicket = { ...ticket, ...changes };
+    if (usesSupabaseAuth) {
+      if (!isSupabaseLive || !supabaseClient) throw new Error('Repair ticket database unavailable');
+      let query = supabaseClient.from('repair_tickets').update(changes).eq('id', ticket.id);
+      query = ticket.updated_at ? query.eq('updated_at', ticket.updated_at) : query.is('updated_at', null);
+      const { data, error } = await query.select().maybeSingle<RepairTicket>();
+      if (error || !data) throw error ?? new Error('Repair ticket changed');
+      saved = data;
+    }
+    setRepairTickets(prev => prev.map(current => current.id === ticket.id ? saved : current));
+  };
+
   const scheduleRepairDispatch = async (
     ticketId: string,
     payload: {
@@ -2814,6 +2829,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dispatch_route_zone: string;
       assigned_techs: string[];
       route_code?: RouteCode;
+      due_date?: string | null;
       note?: string;
     }
   ) => {
@@ -2822,6 +2838,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const actor = currentUserRef.current;
     const now = new Date().toISOString();
     const target = repairTickets.find(t => t.id === ticketId);
+    if (!target || !techsArr.length || !payload.scheduled_date || target.scheduled_date ||
+      target.delivered_at || target.status === 'returned_closed' || target.repair_status === 'completed' ||
+      (target.repair_status !== 'ready_pickup' && target.status !== 'awaiting_dispatch' && !isRepairReturnDispatched(target))) {
+      throw new Error('Repair ticket is no longer available for scheduling');
+    }
     const entry = makeLog(
       `ลงตารางวิ่งงานส่งคืนเครื่องซ่อม (${payload.scheduled_date})`,
       actor?.name || 'หน้าร้าน',
@@ -2840,18 +2861,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       assigned_at: now
     };
     if (payload.route_code) patch.route_code = payload.route_code;
-    if (isSupabaseLive && supabaseClient) {
-      await supabaseClient.from('repair_tickets').update({
-        ...patch,
-        activity_logs: appendLog(target?.activity_logs, entry)
-      }).eq('id', ticketId);
-    } else {
-      setRepairTickets(prev => prev.map(t => t.id === ticketId ? {
-        ...t,
-        ...patch,
-        activity_logs: appendLog(t.activity_logs, entry)
-      } : t));
-    }
+    if (payload.due_date !== undefined) patch.due_date = payload.due_date;
+    await saveRepairHandover(target, patch, entry);
   };
 
   const unscheduleRepairDispatch = async (ticketId: string) => {
@@ -3417,6 +3428,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // 1) ส่งเข้าคิวจัดสายรถ  2) ลูกค้ารับเองหน้าร้าน  3) มอบหมายช่าง Onsite ไปส่งคืน  4) ช่าง Onsite ส่งมอบเสร็จ
   // ---------------------------------------------------------------------------
   const queueRepairTicketForDispatch = async (ticketId: string) => {
+    const target = repairTickets.find(t => t.id === ticketId);
+    if (!target || target.delivered_at || target.status === 'returned_closed' || target.repair_status === 'completed' ||
+      isRepairReturnDispatched(target) || target.scheduled_date ||
+      (target.status !== 'awaiting_dispatch' && target.repair_status !== 'ready_pickup')) {
+      throw new Error('Repair ticket is no longer available for handover');
+    }
+    if (target.status === 'awaiting_dispatch') return;
     const actor = currentUserRef.current;
     const actorName = actor?.name || 'หน้าร้าน';
     const entry = makeLog(
@@ -3429,19 +3447,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'awaiting_dispatch',
       is_repair_return: true
     };
-    if (isSupabaseLive && supabaseClient) {
-      const target = repairTickets.find(t => t.id === ticketId);
-      await supabaseClient.from('repair_tickets').update({
-        ...patch,
-        activity_logs: appendLog(target?.activity_logs, entry)
-      }).eq('id', ticketId);
-    } else {
-      setRepairTickets(prev => prev.map(t => t.id === ticketId ? {
-        ...t,
-        ...patch,
-        activity_logs: appendLog(t.activity_logs, entry)
-      } : t));
-    }
+    await saveRepairHandover(target, patch, entry);
   };
 
   const updateOrderDeliveryDate = async (orderId: string, deliveryDate: string) => {
@@ -3463,6 +3469,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const selfPickupRepairTicket = async (ticketId: string, note?: string) => {
+    const target = repairTickets.find(t => t.id === ticketId);
+    if (!target || target.repair_status !== 'ready_pickup' || isRepairReturnDispatched(target) ||
+      target.scheduled_date || target.delivered_at || target.status === 'returned_closed') {
+      throw new Error('Repair ticket is no longer available for pickup');
+    }
     const actor = currentUserRef.current;
     const now = new Date().toISOString();
     const entry = makeLog(
@@ -3471,67 +3482,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor?.role,
       note || 'ส่งมอบคืนลูกค้าเรียบร้อย (รับเองหน้าร้าน)'
     );
-    if (isSupabaseLive && supabaseClient) {
-      const target = repairTickets.find(t => t.id === ticketId);
-      await supabaseClient.from('repair_tickets').update({
-        status: 'returned_closed',
-        repair_status: 'completed',
-        returned_by: 'รับเองหน้าร้าน',
-        delivered_at: now,
-        activity_logs: appendLog(target?.activity_logs, entry)
-      }).eq('id', ticketId);
-    } else {
-      setRepairTickets(prev => prev.map(t => t.id === ticketId ? {
-        ...t,
-        status: 'returned_closed',
-        repair_status: 'completed',
-        returned_by: 'รับเองหน้าร้าน',
-        delivered_at: now,
-        activity_logs: appendLog(t.activity_logs, entry)
-      } : t));
-    }
+    await saveRepairHandover(target, {
+      status: 'returned_closed',
+      repair_status: 'completed',
+      returned_by: 'รับเองหน้าร้าน',
+      delivered_at: now
+    }, entry);
   };
 
-  const dispatchRepairReturnOnsite = async (
-    ticketId: string,
-    techs: string[],
-    routeCode?: RouteCode,
-    note?: string
-  ) => {
-    const techsArr = Array.isArray(techs) ? techs : [techs];
-    const primaryTech = techsArr[0] || '';
-    const actor = currentUserRef.current;
-    const now = new Date().toISOString();
-    const routeLabel = routeCode ? (ROUTE_DEFINITIONS[routeCode]?.shortName || routeCode) : 'ไม่ระบุสายรถ';
-    const entry = makeLog(
-      `มอบหมายช่าง Onsite (${techsArr.join(', ') || '-'}) นำเครื่องซ่อมส่งคืนลูกค้า สายรถ ${routeLabel}`,
-      actor?.name || 'ระบบ',
-      actor?.role,
-      note
-    );
-    const patch: Partial<RepairTicket> = {
-      status: 'dispatched_onsite',
-      is_repair_return: true,
-      assigned_techs: techsArr,
-      assigned_onsite_tech: primaryTech,
-      job_category: 'repair_return',
-      assigned_at: now
-    };
-    if (routeCode) patch.route_code = routeCode;
-    if (isSupabaseLive && supabaseClient) {
-      const target = repairTickets.find(t => t.id === ticketId);
-      await supabaseClient.from('repair_tickets').update({
-        ...patch,
-        activity_logs: appendLog(target?.activity_logs, entry)
-      }).eq('id', ticketId);
-    } else {
-      setRepairTickets(prev => prev.map(t => t.id === ticketId ? {
-        ...t,
-        ...patch,
-        activity_logs: appendLog(t.activity_logs, entry)
-      } : t));
-    }
-  };
+  const dispatchRepairReturnOnsite = async (ticketId: string, techs: string[], routeCode?: RouteCode, dueDate?: string) =>
+    scheduleRepairDispatch(ticketId, {
+      scheduled_date: dueDate || getLocalDateStr(),
+      scheduled_time_slot: 'ทั้งวัน',
+      dispatch_route_zone: ROUTE_DEFINITIONS[routeCode ?? 'route_5'].name,
+      assigned_techs: techs,
+      route_code: routeCode,
+      due_date: dueDate || null
+    });
 
   const completeRepairReturnOnsite = async (ticketId: string, note?: string, photoUrls?: string[]) => {
     const actor = currentUserRef.current;
