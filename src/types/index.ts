@@ -19,6 +19,15 @@ export interface ActivityLog {
   };
   stock_po_receipt?: { deliveryNote?: string; taxInvoice?: string };
   prep_event?: { kind: PrepActivityKind; model: string; serial?: string | null; reference?: string | null; actor_id?: string };
+  onsite_followup?: {
+    status: 'awaiting_schedule' | 'scheduled';
+    report_id: string;
+    round: number;
+    reported_date: string;
+    report_note: string;
+    reported_by: string;
+    visit_id?: string;
+  };
 }
 
 // แปลง ISO timestamp -> รูปแบบไทยสะอาดตา (พ.ศ. 2 หลัก / 24 ชม.) เช่น "20 พ.ย. 69 14:30"

@@ -5,6 +5,9 @@ import { INITIAL_USERS, INITIAL_ORDERS, INITIAL_ITEMS, INITIAL_REPAIR_TICKETS, I
 import { createClient, SupabaseClient, type User } from '@supabase/supabase-js';
 import { newUuid, isSerialDuplicate, isNonPrepCableOrConsumable, isServiceItem, canChangeDraftOrder, canConfigureSupabase } from '../utils/domainHelpers';
 import type { OrderDraftEdit, OrderHeaderEdit } from '../types';
+import { getLocalDateStr } from '../types';
+import { worksInPosition } from '../utils/domainHelpers';
+import { awaitsOnsiteFollowup, getOnsiteFollowup, type OnsiteFollowupChange, type OnsiteFollowupTarget } from '../utils/onsiteFollowup';
 
 const safeLoadJson = <T,>(key: string, fallback: T): T => {
   try {
@@ -346,7 +349,8 @@ interface AppContextType {
   unscheduleRepairDispatch: (ticketId: string) => Promise<void>;
   removeSiteVisit: (projectId: string, visitId: string) => void;
   assignRepairTicketOnsite: (ticketId: string, techs: string[], jobCategory?: JobCategory) => void;
-  acceptOnsiteJob: (itemId: string, techName: string) => void;
+  acceptOnsiteJob: (itemId: string, techName: string) => Promise<boolean>;
+  saveOnsiteFollowup: (target: OnsiteFollowupTarget, change: OnsiteFollowupChange) => Promise<boolean>;
   confirmOnsiteDelivery: (entries: { id: string; note?: string }[], photoUrls: string[], signatureUrl?: string) => Promise<void>;
   /**
    * ช่าง Onsite ส่งต่อเครื่องเข้าคิวซ่อมหน้าร้าน (Handoff to Repair Tech)
@@ -2628,6 +2632,85 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const saveOnsiteFollowup = async (target: OnsiteFollowupTarget, change: OnsiteFollowupChange) => {
+    const actor = currentUserRef.current;
+    const reporting = change.kind === 'report';
+    if (!actor || (actor.role !== 'admin' && !worksInPosition(actor, reporting ? 'onsite' : 'frontdesk'))) return false;
+    const item = target.kind === 'item' ? items.find(row => row.id === target.id) : undefined;
+    const ticket = target.kind === 'repair' ? repairTickets.find(row => row.id === target.id) : undefined;
+    const project = target.kind === 'project' ? projects.find(row => row.id === target.id) : undefined;
+    const visitId = target.kind === 'project' ? target.visitId : undefined;
+    const visit = project?.site_visits?.find(row => row.id === visitId);
+    const row = item ?? ticket ?? project;
+    if (!row) return false;
+    if (item && (item.project_id || item.status !== 'assigned_onsite' || !item.scheduled_date)) return false;
+    if (ticket && (ticket.status === 'returned_closed' || ticket.repair_status === 'completed' ||
+      !(ticket.assigned_techs?.length || ticket.assigned_onsite_tech))) return false;
+    if (project && (project.status === 'completed' || !visit || visit.visit_status === 'completed')) return false;
+
+    const previous = getOnsiteFollowup(row.activity_logs, visitId);
+    const today = getLocalDateStr();
+    const now = new Date().toISOString();
+    let patch: Partial<Item> | Partial<RepairTicket> | Partial<Project> = {};
+    let entry: ActivityLog;
+
+    if (change.kind === 'report') {
+      const note = change.note.trim();
+      if (!note || note.length > 1000 || previous?.status === 'awaiting_schedule') return false;
+      const round = previous?.round ?? 1;
+      entry = {
+        ...makeLog(`งาน Onsite รอบที่ ${round} ไม่เสร็จ · รอหน้าร้านนัดรอบที่ ${round + 1}`, actor.name, actor.role, note),
+        onsite_followup: {
+          status: 'awaiting_schedule', report_id: change.reportId, round, reported_date: today,
+          report_note: note, reported_by: actor.name, visit_id: visitId
+        }
+      };
+    } else {
+      if (previous?.status !== 'awaiting_schedule' || previous.report_id !== change.reportId ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(change.date) || change.date < today ||
+        change.date <= previous.reported_date ||
+        !['เช้า', 'บ่าย', 'ทั้งวัน'].includes(change.timeSlot) || !change.techs.length ||
+        change.techs.some(name => !users.some(user => user.name === name && user.is_active !== false && worksInPosition(user, 'onsite')))) return false;
+      const round = previous.round + 1;
+      entry = {
+        ...makeLog(`นัดงาน Onsite รอบที่ ${round} (${change.date})`, actor.name, actor.role,
+          `ช่วง: ${change.timeSlot} | ช่าง: ${change.techs.join(', ')}`),
+        onsite_followup: {
+          ...previous, status: 'scheduled', round
+        }
+      };
+      patch = project ? {
+        site_visits: project.site_visits?.map(current => current.id === visitId ? {
+          ...current, visit_date: change.date, time_slot: change.timeSlot, assigned_techs: change.techs
+        } : current),
+        assigned_techs: Array.from(new Set([...(project.assigned_techs || []), ...change.techs]))
+      } : {
+        scheduled_date: change.date,
+        scheduled_time_slot: change.timeSlot,
+        assigned_techs: change.techs,
+        assigned_onsite_tech: change.techs[0],
+        assigned_at: now,
+        ...(item && { onsite_accepted_at: null, onsite_accepted_by: null })
+      };
+    }
+
+    const changes = { ...patch, updated_at: now, activity_logs: appendLog(row.activity_logs, entry) };
+    let saved = { ...row, ...changes };
+    if (usesSupabaseAuth) {
+      if (!isSupabaseLive || !supabaseClient) return false;
+      const table = item ? 'items' : ticket ? 'repair_tickets' : 'projects';
+      let query = supabaseClient.from(table).update(changes).eq('id', row.id);
+      query = row.updated_at ? query.eq('updated_at', row.updated_at) : query.is('updated_at', null);
+      const { data, error } = await query.select().maybeSingle();
+      if (error || !data) return false;
+      saved = data;
+    }
+    if (item) setItems(prev => prev.map(current => current.id === item.id ? saved as Item : current));
+    if (ticket) setRepairTickets(prev => prev.map(current => current.id === ticket.id ? saved as RepairTicket : current));
+    if (project) setProjects(prev => prev.map(current => current.id === project.id ? saved as Project : current));
+    return true;
+  };
+
   const scheduleItemDispatch = async (
     itemId: string,
     payload: {
@@ -2784,23 +2867,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // ช่าง Onsite กดรับงานก่อนเริ่มทำ (บันทึกชื่อช่างผู้รับงาน + เวลา แยกจากช่างเตรียม)
   const acceptOnsiteJob = async (itemId: string, techName: string) => {
+    const target = items.find(i => i.id === itemId);
+    if (!target || target.status !== 'assigned_onsite' || awaitsOnsiteFollowup(target.activity_logs)) return false;
     const acceptedAt = new Date().toISOString();
     const actor = currentUserRef.current;
     const entry = makeLog('ช่าง Onsite กดรับงาน', actor?.name || techName || 'ระบบ', actor?.role, `ช่างผู้รับงาน: ${techName}`);
-    if (isSupabaseLive && supabaseClient) {
-      const target = items.find(i => i.id === itemId);
-      await supabaseClient.from('items').update({
-        onsite_accepted_by: techName,
-        onsite_accepted_at: acceptedAt,
-        activity_logs: appendLog(target?.activity_logs, entry)
-      }).eq('id', itemId);
-    }
-    setItems(prev => prev.map(i => i.id === itemId ? {
-      ...i,
+    const patch = {
       onsite_accepted_by: techName,
       onsite_accepted_at: acceptedAt,
-      activity_logs: appendLog(i.activity_logs, entry)
-    } : i));
+      updated_at: acceptedAt,
+      activity_logs: appendLog(target.activity_logs, entry)
+    };
+    let saved: Item = { ...target, ...patch };
+    if (isSupabaseLive && supabaseClient) {
+      let query = supabaseClient.from('items').update(patch).eq('id', itemId);
+      query = target.updated_at ? query.eq('updated_at', target.updated_at) : query.is('updated_at', null);
+      const { data, error } = await query.select().maybeSingle<Item>();
+      if (error || !data) return false;
+      saved = data;
+    }
+    setItems(prev => prev.map(i => i.id === itemId ? saved : i));
+    return true;
   };
 
   // หน้าร้านยืนยันลูกค้ารับสินค้าเองหน้าร้าน -> ปิดงานเป็น delivered + ปิดบิลถ้าครบทุกชิ้น
@@ -2917,6 +3004,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const confirmOnsiteDelivery = async (entries: { id: string; note?: string }[], photoUrls: string[], signatureUrl?: string) => {
     const notes = new Map(entries.map(entry => [entry.id, entry.note]));
     const targets = items.filter(item => notes.has(item.id));
+    if (targets.length !== notes.size || targets.some(item =>
+      item.status !== 'assigned_onsite' || awaitsOnsiteFollowup(item.activity_logs))) {
+      throw new Error('Onsite work is no longer available for completion');
+    }
     const actor = currentUserRef.current;
     const now = new Date().toISOString();
     const deliveryPhotos = photoUrls.slice(0, 3);
@@ -2938,11 +3029,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     if (isSupabaseLive && supabaseClient) {
       const client = supabaseClient;
-      const results = await Promise.all([...updates].map(([id, update]) =>
-        client.from('items').update(update).eq('id', id).eq('status', 'assigned_onsite')
-      ));
-      const failed = results.find(result => result.error);
-      if (failed?.error) throw failed.error;
+      const results = await Promise.all(targets.map(item => {
+        let query = client.from('items').update(updates.get(item.id)!).eq('id', item.id);
+        query = item.updated_at ? query.eq('updated_at', item.updated_at) : query.is('updated_at', null);
+        return query.select().maybeSingle<Item>();
+      }));
+      const saved = new Map(results.flatMap(result => result.data ? [[result.data.id, result.data] as const] : []));
+      setItems(prev => prev.map(item => saved.get(item.id) ?? item));
+      if (results.some(result => result.error || !result.data)) throw new Error('Onsite work changed before completion');
 
       if (orderId) {
         const { data, error } = await client.from('items').select('status').eq('order_id', orderId);
@@ -2968,7 +3062,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } : order));
       }
     }
-    setItems(applyUpdates);
+    if (!isSupabaseLive) setItems(applyUpdates);
   };
 
   // ---------------------------------------------------------------------------
@@ -3429,6 +3523,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const now = new Date().toISOString();
     const techName = actor?.name || 'ช่าง Onsite';
     const target = repairTickets.find(t => t.id === ticketId);
+    if (!target || target.status === 'returned_closed' || target.repair_status === 'completed' ||
+      awaitsOnsiteFollowup(target.activity_logs)) throw new Error('Onsite work is no longer available for completion');
     const cleanPhotos = photoUrls && photoUrls.length > 0
       ? Array.from(new Set([...(target?.photo_urls || []), ...photoUrls.slice(0, 3)]))
       : (target?.photo_urls || null);
@@ -3442,26 +3538,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       actor?.role,
       logNoteParts.join(' | ')
     );
+    const patch: Partial<RepairTicket> = {
+      status: 'returned_closed',
+      repair_status: 'completed',
+      returned_by: techName,
+      delivered_at: now,
+      photo_urls: cleanPhotos,
+      updated_at: now,
+      activity_logs: appendLog(target.activity_logs, entry)
+    };
+    let saved: RepairTicket = { ...target, ...patch };
     if (isSupabaseLive && supabaseClient) {
-      await supabaseClient.from('repair_tickets').update({
-        status: 'returned_closed',
-        repair_status: 'completed',
-        returned_by: techName,
-        delivered_at: now,
-        photo_urls: cleanPhotos,
-        activity_logs: appendLog(target?.activity_logs, entry)
-      }).eq('id', ticketId);
-    } else {
-      setRepairTickets(prev => prev.map(t => t.id === ticketId ? {
-        ...t,
-        status: 'returned_closed',
-        repair_status: 'completed',
-        returned_by: techName,
-        delivered_at: now,
-        photo_urls: cleanPhotos,
-        activity_logs: appendLog(t.activity_logs, entry)
-      } : t));
+      let query = supabaseClient.from('repair_tickets').update(patch).eq('id', ticketId);
+      query = target.updated_at ? query.eq('updated_at', target.updated_at) : query.is('updated_at', null);
+      const { data, error } = await query.select().maybeSingle<RepairTicket>();
+      if (error || !data) throw new Error('Onsite work changed before completion');
+      saved = data;
     }
+    setRepairTickets(prev => prev.map(t => t.id === ticketId ? saved : t));
   };
 
   // อัปเดตสถานะวงจรชีวิตงานซ่อม/RMA (พร้อมบันทึก activity log อัตโนมัติ)
@@ -3612,6 +3706,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const target = repairTickets.find(t => t.id === ticketId);
     if (!target) return false;
 
+    const isQuotationOnly = Boolean(patch.repair_quotation) && patch.repair_status === undefined;
+    if (patch.repair_quotation &&
+      ((patch.repair_status ?? target.repair_status) !== 'awaiting_quote' || target.status === 'returned_closed')) {
+      return false;
+    }
+
     // กำหนดช่างผู้ซ่อม: ใช้ค่าที่ส่งมา ถ้าไม่มีให้ใช้ผู้ใช้ปัจจุบัน (ช่างที่กดบันทึก)
     const repairedByName =
       patch.repaired_by !== undefined ? patch.repaired_by : (target?.repaired_by || actor?.name || null);
@@ -3656,7 +3756,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // ถ้ามีการรับช่วงซ่อม (ยังไม่มีช่างผู้ซ่อมเดิม หรือเปลี่ยนช่าง) ให้ log ชัดเจนว่า "รับช่วงซ่อม"
-    const isTakeover = !target?.repaired_by || (patch.repaired_by !== undefined && patch.repaired_by !== target?.repaired_by);
+    const isTakeover = !isQuotationOnly &&
+      (!target?.repaired_by || (patch.repaired_by !== undefined && patch.repaired_by !== target?.repaired_by));
     // ready_pickup = จบงานฝั่งช่าง ส่งเครื่องคืนห้องหน้าร้าน -> log ข้อความ handoff ที่ชัดเจน
     const isHandoffToFrontdesk =
       patch.repair_status === 'ready_pickup' && target?.repair_status !== 'ready_pickup';
@@ -3690,13 +3791,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       legacyPatch.status = 'open';
     }
 
-    const fullPatch = { ...patch, ...legacyPatch, repaired_by: repairedByName, updated_at: now };
+    const fullPatch = {
+      ...patch,
+      ...legacyPatch,
+      ...(!isQuotationOnly && { repaired_by: repairedByName }),
+      updated_at: now,
+    };
 
     if (isSupabaseLive && supabaseClient) {
-      const { data, error } = await supabaseClient.from('repair_tickets').update({
+      let query = supabaseClient.from('repair_tickets').update({
         ...fullPatch,
         activity_logs: appendLog(target.activity_logs, entry)
-      }).eq('id', ticketId).select().single();
+      }).eq('id', ticketId);
+      if (patch.repair_quotation) {
+        query = target.updated_at ? query.eq('updated_at', target.updated_at) : query.is('updated_at', null);
+      }
+      const { data, error } = await query.select().single();
       if (error || !data) return false;
       setRepairTickets(prev => prev.map(t => t.id === ticketId ? data as RepairTicket : t));
     } else {
@@ -4540,6 +4650,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const p = projects.find(project => project.id === projectId);
     const targetVisit = p?.site_visits?.find(v => v.id === visitId);
     if (!p || !targetVisit || p.status === 'completed') return false;
+    if (patch.visit_status === 'completed' && awaitsOnsiteFollowup(p.activity_logs, visitId)) return false;
     if (patch.visit_status === 'completed' && !canCompleteSiteVisit(targetVisit)) return false;
     const now = new Date().toISOString();
     const actor = currentUserRef.current;
@@ -4869,6 +4980,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       removeSiteVisit,
       assignRepairTicketOnsite,
       acceptOnsiteJob,
+      saveOnsiteFollowup,
       confirmOnsiteDelivery,
       completeOnsiteJobHandoff,
       createOnsiteServiceCall,

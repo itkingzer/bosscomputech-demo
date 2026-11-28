@@ -1,6 +1,8 @@
 import { useDepartmentReadOnly } from '../context/DepartmentAccess';
 import { ModalBackdrop } from './ui/ModalBackdrop';
 import { OnsiteOrderMap } from './OrderMapPins';
+import { OnsiteFollowupReport } from './OnsiteFollowupReport';
+import { awaitsOnsiteFollowup, getOnsiteFollowup } from '../utils/onsiteFollowup';
 import { PhoneInput, NumberInput, normalizePhone } from './ui/FormInputs';
 import React, { useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -91,7 +93,12 @@ interface ItemGroup {
 const groupItems = (list: Item[]): ItemGroup[] => {
   const map = new Map<string, ItemGroup>();
   list.forEach((item) => {
-    const key = `${item.order_id || item.po_no || 'no-order'}::${item.model_name}`;
+    const followup = getOnsiteFollowup(item.activity_logs);
+    const key = JSON.stringify([
+      item.order_id || item.po_no || item.id, item.model_name, item.scheduled_date,
+      item.scheduled_time_slot, item.assigned_techs?.length ? item.assigned_techs : item.assigned_onsite_tech,
+      followup?.report_id
+    ]);
     const existing = map.get(key);
     if (existing) {
       existing.items.push(item);
@@ -185,6 +192,10 @@ export const OnsiteView: React.FC = () => {
   const [repairIntakeOpen, setRepairIntakeOpen] = useState(false);
   const [intakeInitialValues, setIntakeInitialValues] = useState<RepairIntakeInitialValues | null>(null);
   const [toast, setToast] = useState('');
+  const notifyFollowupReported = () => {
+    setToast('แจ้งงานไม่เสร็จให้หน้าร้านนัดรอบต่อไปแล้ว');
+    window.setTimeout(() => setToast(''), 4000);
+  };
   const [serviceSheetHistoryOpen, setServiceSheetHistoryOpen] = useState(false);
   const [dispatchRosterOpen, setDispatchRosterOpen] = useState(false);
   const [rosterDate, setRosterDate] = useState<string>(() => getLocalDateStr(1));
@@ -434,6 +445,7 @@ export const OnsiteView: React.FC = () => {
     const awaitingHandover = visits.length > 0 && visits.every(visit => visit.visit_status === 'completed');
     const matchesVisit = visits.some(visit =>
       (visit.visit_status !== 'completed' || awaitingHandover)
+      && !awaitsOnsiteFollowup(p.activity_logs, visit.id)
       && matchesDayFilter(visit.visit_date)
       && (selectedTechNameFilter === 'all' || visit.assigned_techs.includes(selectedTechNameFilter))
     );
@@ -449,7 +461,7 @@ export const OnsiteView: React.FC = () => {
     const list: { project: Project; visit: SiteVisit; bucket: 'today' | 'tomorrow' | 'upcoming' }[] = [];
     assignedProjects.forEach(prj => {
       (prj.site_visits || []).forEach(sv => {
-        if (sv.visit_status === 'completed') return;
+        if (sv.visit_status === 'completed' || awaitsOnsiteFollowup(prj.activity_logs, sv.id)) return;
         if (!matchesDayFilter(sv.visit_date)) return;
         if (selectedTechNameFilter !== 'all' && !sv.assigned_techs.includes(selectedTechNameFilter)) return;
         const bucket =
@@ -463,6 +475,7 @@ export const OnsiteView: React.FC = () => {
 
   // 1. New goods assigned to onsite — ONLY visible once Front-Desk has scheduled onto a daily dispatch roster (scheduled_date)
   const assignedNewGoods = items.filter(i => {
+    if (awaitsOnsiteFollowup(i.activity_logs)) return false;
     if (i.status !== 'assigned_onsite') return false;
     if (!i.scheduled_date) return false;
     if (!matchesDayFilter(i.scheduled_date)) return false;
@@ -477,6 +490,7 @@ export const OnsiteView: React.FC = () => {
 
   // 2. Repaired items assigned to onsite for return delivery — ONLY visible once Front-Desk has scheduled (scheduled_date)
   const assignedRepairedReturns = repairTickets.filter(t => {
+    if (awaitsOnsiteFollowup(t.activity_logs)) return false;
     const isReturnJob = t.is_repair_return === true;
     const isReturnStatus = t.status === 'dispatched_onsite' || t.status === 'on_delivery';
     const isLegacyRepaired = t.status === 'repaired';
@@ -497,6 +511,7 @@ export const OnsiteView: React.FC = () => {
   //    - ใบรับซ่อมที่ช่าง Onsite ออกเอง/ส่งต่อเข้าห้องช่าง (service_type = 'in_house_repair')
   //      จะไม่ถูกนับเป็นคิว Onsite อีก เพื่อไม่ให้การ์ดค้างหลังกดบันทึกส่งเข้าห้องช่าง
   const assignedPickups = repairTickets.filter(t => {
+    if (awaitsOnsiteFollowup(t.activity_logs) || (t.scheduled_date && !matchesDayFilter(t.scheduled_date))) return false;
     if (t.intake_channel !== 'onsite_pickup') return false;
     if (t.service_type === 'in_house_repair') return false;
     if (t.status !== 'open' && t.status !== 'in_progress') return false;
@@ -531,12 +546,13 @@ export const OnsiteView: React.FC = () => {
     initialPageSize: 10
   });
 
-  const handleAcceptGroup = (group: ItemGroup) => {
+  const handleAcceptGroup = async (group: ItemGroup) => {
     const techName = currentUser?.name || 'ช่าง Onsite';
-    group.items.forEach(it => {
-      if (!it.onsite_accepted_at) acceptOnsiteJob(it.id, techName);
-    });
-    setToast(`ช่าง "${techName}" รับงานทั้งชุด ${group.items.length} เครื่องเรียบร้อยแล้ว`);
+    const results = await Promise.allSettled(group.items.filter(item => !item.onsite_accepted_at)
+      .map(item => acceptOnsiteJob(item.id, techName)));
+    setToast(results.every(result => result.status === 'fulfilled' && result.value)
+      ? `ช่าง "${techName}" รับงานทั้งชุด ${group.items.length} เครื่องเรียบร้อยแล้ว`
+      : 'รับงานได้ไม่ครบ กรุณาตรวจสอบคิวแล้วลองอีกครั้ง');
     setTimeout(() => setToast(''), 3500);
   };
 
@@ -570,10 +586,19 @@ export const OnsiteView: React.FC = () => {
     setTimeout(() => setToast(''), 3500);
   };
 
-  const handleReturnConfirm = (ticketId: string, ticketNo: string) => {
+  const handleReturnConfirm = async (ticketId: string, ticketNo: string) => {
+    if (readOnly || savingDelivery) return;
     const photos = deliveryPhotos[ticketId];
-    completeRepairReturnOnsite(ticketId, undefined, photos);
-    setToast(`ส่งมอบเครื่องซ่อม ${ticketNo} คืนลูกค้าเสร็จสิ้น — ปิดงานเรียบร้อยแล้ว`);
+    setSavingDelivery(true);
+    try {
+      await completeRepairReturnOnsite(ticketId, undefined, photos);
+      setActiveJob(null);
+      setToast(`ส่งมอบเครื่องซ่อม ${ticketNo} คืนลูกค้าเสร็จสิ้น — ปิดงานเรียบร้อยแล้ว`);
+    } catch {
+      setToast('ปิดงานส่งคืนไม่สำเร็จ กรุณาตรวจสอบคิวแล้วลองอีกครั้ง');
+    } finally {
+      setSavingDelivery(false);
+    }
     setTimeout(() => setToast(''), 3500);
   };
 
@@ -1066,7 +1091,7 @@ export const OnsiteView: React.FC = () => {
                         <div className="flex items-center gap-1.5 flex-wrap">
                           {(() => {
                             const nextVisit = (prj.site_visits || [])
-                              .filter(sv => sv.visit_status !== 'completed')
+                              .filter(sv => sv.visit_status !== 'completed' && !awaitsOnsiteFollowup(prj.activity_logs, sv.id))
                               .sort((a, b) => a.visit_date.localeCompare(b.visit_date))[0];
                             return nextVisit ? (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-[#FF6B00] text-black font-mono">
@@ -1475,6 +1500,7 @@ export const OnsiteView: React.FC = () => {
           const order = orders.find(o => o.id === group.order_id);
           const rMeta = order?.route_code ? ROUTE_DEFINITIONS[order.route_code] : null;
           const firstItem = group.items[0];
+          const followup = getOnsiteFollowup(firstItem.activity_logs);
           const teamTechs = firstItem.assigned_techs && firstItem.assigned_techs.length > 0
             ? firstItem.assigned_techs
             : (firstItem.assigned_onsite_tech ? [firstItem.assigned_onsite_tech] : []);
@@ -1547,6 +1573,13 @@ export const OnsiteView: React.FC = () => {
                   <StepBadge step={3} label="ปิดงานส่งมอบ" active={false} />
                 </div>
 
+                <OnsiteFollowupReport
+                  targets={group.items.map(item => ({ kind: 'item', id: item.id }))}
+                  round={followup?.round ?? 1}
+                  previousNote={followup?.report_note}
+                  disabled={savingDelivery || uploadingDeliveryProof || isConfirmingDelivery}
+                  onSaved={() => { closeModal(); notifyFollowupReported(); }}
+                />
                 {/* Highlighted Schedule & Route Banner */}
                 {(firstItem.scheduled_date || firstItem.dispatch_route_zone || rMeta) && (
                   <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-300 dark:border-indigo-500/40 flex flex-wrap items-center justify-between gap-2">
@@ -1719,6 +1752,7 @@ export const OnsiteView: React.FC = () => {
 
         // ---------- REPAIR RETURN / PICKUP JOB ----------
         const ticket = jobTicket!;
+        const followup = getOnsiteFollowup(ticket.activity_logs);
         const rMeta = ticket.route_code ? ROUTE_DEFINITIONS[ticket.route_code] : null;
         const teamTechs = ticket.assigned_techs && ticket.assigned_techs.length > 0
           ? ticket.assigned_techs
@@ -1738,8 +1772,8 @@ export const OnsiteView: React.FC = () => {
             footer={
               isReturn ? (
                 <div className="space-y-2">
-                  <button disabled={readOnly}
-                    onClick={() => { handleReturnConfirm(ticket.id, ticket.ticket_no); closeModal(); }}
+                  <button disabled={readOnly || savingDelivery}
+                    onClick={() => handleReturnConfirm(ticket.id, ticket.ticket_no)}
                     className="w-full py-3 bg-gradient-to-r from-cyan-600 to-cyan-700 hover:from-cyan-500 active:scale-95 text-white font-bold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/25 border border-white/20"
                   >
                     <CheckCircle className="w-4 h-4" />
@@ -1772,6 +1806,13 @@ export const OnsiteView: React.FC = () => {
             }
           >
             <div className="space-y-4">
+              <OnsiteFollowupReport
+                targets={[{ kind: 'repair', id: ticket.id }]}
+                round={followup?.round ?? 1}
+                previousNote={followup?.report_note}
+                disabled={savingDelivery}
+                onSaved={() => { closeModal(); notifyFollowupReported(); }}
+              />
               {/* Highlighted Schedule & Route Banner */}
               {(ticket.scheduled_date || ticket.dispatch_route_zone || rMeta) && (
                 <div className="p-3 rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-300 dark:border-indigo-500/40 flex flex-wrap items-center gap-2">
@@ -2467,6 +2508,8 @@ export const OnsiteView: React.FC = () => {
                   </div>
                   <div className="space-y-2">
                     {(activeProject.site_visits || []).map((sv, idx) => {
+                      const followup = getOnsiteFollowup(activeProject.activity_logs, sv.id);
+                      const awaitingFollowup = followup?.status === 'awaiting_schedule';
                       const visitItems = items.filter(
                         it => it.project_id === activeProject.id && it.site_visit_id === sv.id
                       );
@@ -2481,7 +2524,8 @@ export const OnsiteView: React.FC = () => {
                                 ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
                                 : 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
                             }`}>
-                              {sv.visit_status === 'completed' ? 'ปิดรอบนี้แล้ว' : 'รอดำเนินการ'}
+                              {awaitingFollowup ? 'งานไม่เสร็จ · รอหน้าร้านนัดทำต่อ'
+                                : sv.visit_status === 'completed' ? 'ปิดรอบนี้แล้ว' : 'รอดำเนินการ'}
                             </span>
                           </div>
                           <div className="font-bold text-slate-900 dark:text-white">{sv.visit_scope}</div>
@@ -2489,12 +2533,22 @@ export const OnsiteView: React.FC = () => {
                             ทีมช่าง: <strong>{sv.assigned_techs.join(', ')}</strong>
                             {visitItems.length > 0 && ` • S/N ที่เบิก: ${visitItems.map(i => `${i.model_name} (${i.serial_number || 'รอ S/N'})`).join(', ')}`}
                           </div>
-                          {sv.visit_status !== 'completed' && !canCompleteSiteVisit(sv) && (
+                          {awaitingFollowup && <p className="whitespace-pre-wrap break-words text-sm">{followup.report_note}</p>}
+                          {!awaitingFollowup && sv.visit_status !== 'completed' && (
+                            <OnsiteFollowupReport
+                              key={`${sv.id}:${followup?.round ?? 1}`}
+                              targets={[{ kind: 'project', id: activeProject.id, visitId: sv.id }]}
+                              round={followup?.round ?? 1}
+                              previousNote={followup?.report_note}
+                              onSaved={notifyFollowupReported}
+                            />
+                          )}
+                          {!awaitingFollowup && sv.visit_status !== 'completed' && !canCompleteSiteVisit(sv) && (
                             <div className="text-[11px] text-amber-700 dark:text-amber-300">
                               {sv.prep_status === 'prepping' ? 'รอช่างเตรียมของให้ครบก่อนปิดรอบ' : 'รอจัดซื้อและสต๊อกปล่อยของก่อนปิดรอบ'}
                             </div>
                           )}
-                          {canCompleteSiteVisit(sv) && (
+                          {!awaitingFollowup && canCompleteSiteVisit(sv) && (
                             <div className="flex justify-end pt-1">
                               <button disabled={readOnly}
                                 type="button"

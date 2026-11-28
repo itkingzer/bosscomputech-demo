@@ -1,0 +1,151 @@
+import { useState, type FormEvent } from 'react';
+import { useApp } from '../context/AppContext';
+import { useDepartmentReadOnly } from '../context/DepartmentAccess';
+import { formatDateDMY, getLocalDateStr, type ActivityLog, type UserAccount } from '../types';
+import { getOnsiteFollowup, type OnsiteFollowupTarget } from '../utils/onsiteFollowup';
+import { Modal, modalInputClass, modalLabelClass, modalPrimaryBtnClass, modalSecondaryBtnClass } from './ui/Modal';
+
+interface FollowupJob {
+  target: OnsiteFollowupTarget;
+  title: string;
+  detail: string;
+  logs?: ActivityLog[] | null;
+}
+
+export function FrontdeskOnsiteFollowups({ technicians, onSaved }: {
+  technicians: UserAccount[];
+  onSaved: (message: string) => void;
+}) {
+  const { items, orders, repairTickets, projects, saveOnsiteFollowup } = useApp();
+  const readOnly = useDepartmentReadOnly();
+  const [selectedId, setSelectedId] = useState<string>();
+  const [date, setDate] = useState('');
+  const [timeSlot, setTimeSlot] = useState('ทั้งวัน');
+  const [techs, setTechs] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  const jobs: FollowupJob[] = [
+    ...items.filter(item => item.status === 'assigned_onsite' && !item.project_id).map(item => {
+      const order = orders.find(entry => entry.id === item.order_id);
+      return {
+        target: { kind: 'item' as const, id: item.id },
+        title: order ? `${order.bill_no || order.id} · ${order.customer_name}` : item.model_name,
+        detail: item.model_name,
+        logs: item.activity_logs
+      };
+    }),
+    ...repairTickets.filter(ticket => ticket.status !== 'returned_closed' && ticket.repair_status !== 'completed')
+      .map(ticket => ({
+        target: { kind: 'repair' as const, id: ticket.id },
+        title: `${ticket.ticket_no} · ${ticket.customer_name}`,
+        detail: ticket.device_model || 'งานซ่อม Onsite',
+        logs: ticket.activity_logs
+      })),
+    ...projects.filter(project => project.status !== 'completed').flatMap(project =>
+      (project.site_visits ?? []).filter(visit => visit.visit_status !== 'completed').map(visit => ({
+        target: { kind: 'project' as const, id: project.id, visitId: visit.id },
+        title: `${project.site_name} · ${project.customer_name}`,
+        detail: visit.visit_scope,
+        logs: project.activity_logs
+      }))
+    )
+  ];
+
+  const groups = new Map<string, { report: NonNullable<ReturnType<typeof getOnsiteFollowup>>; jobs: FollowupJob[] }>();
+  for (const job of jobs) {
+    const report = getOnsiteFollowup(job.logs, job.target.kind === 'project' ? job.target.visitId : undefined);
+    if (report?.status !== 'awaiting_schedule') continue;
+    const group = groups.get(report.report_id);
+    if (group) group.jobs.push(job);
+    else groups.set(report.report_id, { report, jobs: [job] });
+  }
+  const selected = selectedId ? groups.get(selectedId) : undefined;
+  // Report dates use the local calendar. A follow-up can be scheduled starting the next day.
+  const minDate = selected && selected.report.reported_date >= getLocalDateStr()
+    ? getLocalDateStr(1)
+    : getLocalDateStr();
+
+  async function schedule(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selected || !selectedId || readOnly || saving || !techs.length) return;
+    setError('');
+    setSaving(true);
+    try {
+      const results = await Promise.allSettled(selected.jobs.map(({ target }) =>
+        saveOnsiteFollowup(target, { kind: 'schedule', reportId: selectedId, date, timeSlot, techs })
+      ));
+      const count = results.filter(result => result.status === 'fulfilled' && result.value).length;
+      if (count === selected.jobs.length) {
+        setSelectedId(undefined);
+        onSaved(`มอบหมายงานรอบที่ ${selected.report.round + 1} วันที่ ${formatDateDMY(date)} แล้ว`);
+      } else {
+        setError(`บันทึกได้ ${count} จาก ${selected.jobs.length} รายการ กรุณาตรวจสอบคิวแล้วลองใหม่`);
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  if (!groups.size) return null;
+  return (
+    <section aria-label="งาน Onsite ที่ต้องนัดต่อ" className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-500/40 dark:bg-amber-500/10">
+      <h2 className="font-extrabold">งาน Onsite ไม่เสร็จ · รอนัดทำต่อ ({groups.size})</h2>
+      <div className="grid gap-3 md:grid-cols-2">
+        {[...groups.values()].map(({ report, jobs: groupJobs }) => (
+          <article key={report.report_id} className="space-y-2 rounded-xl bg-white p-3 dark:bg-slate-900">
+            <h3 className="font-bold">{groupJobs[0].title}</h3>
+            <p className="text-sm">{groupJobs.map(job => job.detail).join(' · ')}</p>
+            <p className="text-sm">รอบที่ {report.round} ไม่เสร็จ · แจ้งโดย {report.reported_by} · {formatDateDMY(report.reported_date)}</p>
+            <p className="whitespace-pre-wrap break-words text-sm">{report.report_note}</p>
+            <button type="button" disabled={readOnly} className={modalPrimaryBtnClass} onClick={() => {
+              setSelectedId(report.report_id);
+              setDate(report.reported_date >= getLocalDateStr() ? getLocalDateStr(1) : getLocalDateStr());
+              setTimeSlot('ทั้งวัน');
+              setTechs([]);
+              setError('');
+            }}>นัดงานรอบที่ {report.round + 1}</button>
+          </article>
+        ))}
+      </div>
+      {selected && (
+        <Modal open onClose={() => { if (!saving) setSelectedId(undefined); }}
+          title={`มอบหมายงาน Onsite รอบที่ ${selected.report.round + 1}`} subtitle={selected.jobs[0].title}>
+          <form onSubmit={schedule} className="space-y-3">
+            <label className={modalLabelClass}>
+              วันที่เข้าทำต่อ
+              <input type="date" required min={minDate} value={date} disabled={saving} className={modalInputClass}
+                onChange={event => setDate(event.target.value)} />
+            </label>
+            <label className={modalLabelClass}>
+              ช่วงเวลา
+              <select value={timeSlot} disabled={saving} className={modalInputClass} onChange={event => setTimeSlot(event.target.value)}>
+                <option>ทั้งวัน</option><option>เช้า</option><option>บ่าย</option>
+              </select>
+            </label>
+            <fieldset disabled={saving} className="space-y-1">
+              <legend className={modalLabelClass}>ทีมช่าง Onsite</legend>
+              {!technicians.length && <p className="text-sm">ยังไม่มีช่าง Onsite ที่เปิดใช้งาน</p>}
+              {technicians.map(tech => (
+                <label key={tech.id} className="flex min-h-11 items-center gap-2 text-sm">
+                  <input type="checkbox" checked={techs.includes(tech.name)} onChange={event => {
+                    const checked = event.target.checked;
+                    setTechs(prev => checked ? [...prev, tech.name] : prev.filter(name => name !== tech.name));
+                  }} />
+                  {tech.name}
+                </label>
+              ))}
+            </fieldset>
+            {error && <p role="alert" className="text-sm text-rose-700 dark:text-rose-300">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" disabled={readOnly || saving || !techs.length} className={modalPrimaryBtnClass}>
+                {saving ? 'กำลังบันทึก…' : 'บันทึกนัดและมอบหมาย'}
+              </button>
+              <button type="button" disabled={saving} className={modalSecondaryBtnClass} onClick={() => setSelectedId(undefined)}>ยกเลิก</button>
+            </div>
+          </form>
+        </Modal>
+      )}
+    </section>
+  );
+}

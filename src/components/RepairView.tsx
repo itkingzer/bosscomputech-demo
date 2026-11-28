@@ -3,6 +3,9 @@ import { ModalBackdrop } from './ui/ModalBackdrop';
 import { NumberInput, PhoneInput, normalizePhone } from './ui/FormInputs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
+import {
+  createRepairQuotation, RepairQuotationFields, repairQuotationValidationMessage
+} from './RepairQuotationFields';
 import { useApp } from '../context/AppContext';
 import { ToastBanner } from './ui/ToastBanner';
 import {
@@ -315,6 +318,7 @@ export const RepairView: React.FC = () => {
   const [draftCost, setDraftCost] = useState('');
   const [quoteDescription, setQuoteDescription] = useState('');
   const [quoteTotal, setQuoteTotal] = useState('');
+  const [quoteIssuedAt, setQuoteIssuedAt] = useState<string>();
   const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [quoteToPrint, setQuoteToPrint] = useState<RepairTicket | null>(null);
@@ -466,6 +470,7 @@ export const RepairView: React.FC = () => {
     setDraftCost(ticket.repair_cost != null ? String(ticket.repair_cost) : '');
     setQuoteDescription(ticket.repair_quotation?.description || '');
     setQuoteTotal(ticket.repair_quotation ? String(ticket.repair_quotation.total) : '');
+    setQuoteIssuedAt(ticket.repair_quotation?.issued_at);
     setSaveError('');
     setIsStatusPickerOpen(false);
   };
@@ -498,12 +503,15 @@ export const RepairView: React.FC = () => {
     if (isSaving) return;
     let quotation: RepairTicket['repair_quotation'];
     if (draftStatus === 'awaiting_quote' && (hasQuoteChanges(ticket) || (requireQuotation && !ticket.repair_quotation))) {
-      const total = Number(quoteTotal);
-      if (!quoteDescription.trim() || !/^\d+(\.\d{1,2})?$/.test(quoteTotal.trim()) || !Number.isSafeInteger(Math.round(total * 100))) {
-        setSaveError('ระบุรายการที่เสนอราคาและยอดเงินให้ครบ โดยใช้ทศนิยมได้ไม่เกิน 2 ตำแหน่ง');
+      if (quoteIssuedAt !== ticket.repair_quotation?.issued_at) {
+        setSaveError('ใบเสนอราคาถูกอัปเดตแล้ว กรุณาเปิดงานอีกครั้งเพื่อดูข้อมูลล่าสุด');
         return;
       }
-      quotation = { description: quoteDescription.trim(), total, issued_at: new Date().toISOString() };
+      quotation = createRepairQuotation(quoteDescription, quoteTotal);
+      if (!quotation) {
+        setSaveError(repairQuotationValidationMessage);
+        return;
+      }
     }
     setSaveError('');
     setIsSaving(true);
@@ -529,7 +537,10 @@ export const RepairView: React.FC = () => {
         : `บันทึกข้อมูลและสถานะ ${ticket.ticket_no} เรียบร้อย (${REPAIR_LIFECYCLE_META[draftStatus].label})`);
       setTimeout(() => setToast(''), 4000);
       if (draftStatus !== 'awaiting_quote') closeTicketModal();
-      if (quotation) setQuoteTotal(String(quotation.total));
+      if (quotation) {
+        setQuoteTotal(String(quotation.total));
+        setQuoteIssuedAt(quotation.issued_at);
+      }
     } catch {
       setSaveError('บันทึกงานซ่อมไม่สำเร็จ กรุณาลองอีกครั้ง');
     } finally {
@@ -1028,27 +1039,12 @@ export const RepairView: React.FC = () => {
               {draftStatus === 'awaiting_quote' && (
                 <fieldset disabled={readOnly || isSaving} className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-white/10">
                   <legend className="px-1 font-bold">ใบเสนอราคาซ่อม</legend>
-                  <div>
-                    <label htmlFor="repair-quote-description" className={modalLabelClass}>รายการซ่อมและอะไหล่ที่เสนอ</label>
-                    <textarea
-                      id="repair-quote-description"
-                      rows={3}
-                      maxLength={1000}
-                      className={modalInputClass}
-                      value={quoteDescription}
-                      onChange={e => setQuoteDescription(e.target.value)}
-                    />
-                  </div>
-                  <div>
-                    <label htmlFor="repair-quote-total" className={modalLabelClass}>ยอดเสนอราคารวม (บาท)</label>
-                    <input
-                      id="repair-quote-total"
-                      inputMode="decimal"
-                      className={modalInputClass}
-                      value={quoteTotal}
-                      onChange={e => setQuoteTotal(e.target.value)}
-                    />
-                  </div>
+                  <RepairQuotationFields
+                    description={quoteDescription}
+                    amount={quoteTotal}
+                    onDescriptionChange={setQuoteDescription}
+                    onAmountChange={setQuoteTotal}
+                  />
                   <div className="flex flex-wrap gap-2">
                     <button disabled={readOnly} type="button" className={modalPrimaryBtnClass} onClick={() => handleSaveAll(ticket, true)}>
                       {isSaving ? 'กำลังบันทึก…' : 'บันทึกใบเสนอราคา'}

@@ -28,6 +28,9 @@ import { EvidencePhotoUploader } from './EvidencePhotoUploader';
 import { ToastBanner } from './ui/ToastBanner';
 import { RepairReceiptPrintModal } from './RepairReceiptPrintModal';
 import { RepairIntakeModal } from './RepairIntakeModal';
+import { FrontdeskRepairQuotation } from './FrontdeskRepairQuotation';
+import { FrontdeskOnsiteFollowups } from './FrontdeskOnsiteFollowups';
+import { awaitsOnsiteFollowup } from '../utils/onsiteFollowup';
 import { OnsiteDailyReportPrintModal, OnsiteCompletedReportRow } from './OnsiteDailyReportPrintModal';
 import type { MorningBriefingRow } from './MorningBriefingPrintModal';
 import { OnsiteDispatchRosterModal } from './OnsiteDispatchRosterModal';
@@ -319,10 +322,12 @@ export const FrontdeskView: React.FC = () => {
   const getActiveJobCount = (techName: string): number => {
     const itemJobs = items.filter(
       i => i.status === 'assigned_onsite' &&
+        !awaitsOnsiteFollowup(i.activity_logs) &&
         (i.assigned_techs?.includes(techName) || i.assigned_onsite_tech === techName)
     ).length;
     const ticketJobs = repairTickets.filter(
       t => (t.status === 'open' || t.status === 'in_progress' || t.status === 'repaired') &&
+        !awaitsOnsiteFollowup(t.activity_logs) &&
         (t.assigned_techs?.includes(techName) || t.assigned_onsite_tech === techName)
     ).length;
     return itemJobs + ticketJobs;
@@ -1012,18 +1017,18 @@ export const FrontdeskView: React.FC = () => {
 
   // Daily Dispatch Roster for selected rosterDate (Items + Site Visits + Repairs)
   const dailyRosterItems = useMemo(
-    () => items.filter(i => i.scheduled_date === rosterDate && i.status !== 'delivered' && !i.site_visit_id),
+    () => items.filter(i => i.scheduled_date === rosterDate && i.status !== 'delivered' && !i.site_visit_id && !awaitsOnsiteFollowup(i.activity_logs)),
     [items, rosterDate]
   );
   const dailyRosterRepairs = useMemo(
-    () => repairTickets.filter(t => t.scheduled_date === rosterDate && t.status !== 'returned_closed'),
+    () => repairTickets.filter(t => t.scheduled_date === rosterDate && t.status !== 'returned_closed' && !awaitsOnsiteFollowup(t.activity_logs)),
     [repairTickets, rosterDate]
   );
   const dailyRosterVisits = useMemo(() => {
     const out: { project: Project; visit: NonNullable<Project['site_visits']>[number] }[] = [];
     projects.forEach(prj => {
       (prj.site_visits || []).forEach(sv => {
-        if (sv.visit_date === rosterDate && sv.visit_status !== 'completed') {
+        if (sv.visit_date === rosterDate && sv.visit_status !== 'completed' && !awaitsOnsiteFollowup(prj.activity_logs, sv.id)) {
           out.push({ project: prj, visit: sv });
         }
       });
@@ -1358,6 +1363,7 @@ export const FrontdeskView: React.FC = () => {
     <div className="space-y-3 sm:space-y-6">
       {/* Toast */}
       <ToastBanner message={toast} onClose={() => setToast('')} />
+      <FrontdeskOnsiteFollowups technicians={onsiteTechs} onSaved={showToast} />
 
       {/* Header */}
       <div className="space-y-2.5 sm:space-y-4">
@@ -2492,7 +2498,11 @@ export const FrontdeskView: React.FC = () => {
                       routeCode={t.route_code}
                       itemSummary={`ช่างซ่อม: ${t.repaired_by || 'ยังไม่มอบหมาย'}`}
                       statusBadge={renderLifecycleBadge(t)}
-                      actionLabel={lifecycle === 'ready_pickup' ? 'โทรตามลูกค้า · พิมพ์ใบรับ · ปิดงาน' : 'ดูสถานะงานซ่อม'}
+                      actionLabel={
+                        lifecycle === 'ready_pickup' ? 'โทรตามลูกค้า · พิมพ์ใบรับ · ปิดงาน'
+                          : lifecycle === 'awaiting_quote' ? (t.repair_quotation ? 'ดูใบเสนอราคา' : 'เปิดงานเสนอราคา')
+                            : 'ดูสถานะงานซ่อม'
+                      }
                       actionIcon={<FileText className="w-4 h-4" />}
                       onOpen={() => openTracker(t.id)}
                     />
@@ -2949,6 +2959,14 @@ export const FrontdeskView: React.FC = () => {
             </div>
 
             {/* RMA tracking */}
+            {trackerTicket.repair_status === 'awaiting_quote' && (
+              <FrontdeskRepairQuotation
+                key={`${trackerTicket.id}:${trackerTicket.repair_quotation?.issued_at ?? ''}`}
+                ticket={trackerTicket}
+                onSaved={() => showToast(`บันทึกใบเสนอราคาซ่อม ${trackerTicket.ticket_no} แล้ว`)}
+              />
+            )}
+
             {(trackerTicket.service_type === 'rma_claim' || trackerTicket.rma_supplier) && (
               <div className="rounded-xl border border-violet-500/30 bg-violet-500/5 p-3 space-y-1">
                 <p className="text-xs font-bold text-violet-700 dark:text-violet-300 flex items-center gap-1.5">
@@ -3284,7 +3302,8 @@ export const FrontdeskView: React.FC = () => {
                               ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
                               : 'bg-sky-100 text-sky-800 dark:bg-sky-500/20 dark:text-sky-300'
                           }`}>
-                            {sv.visit_status === 'completed' ? 'ปิดรอบแล้ว' : sv.visit_status === 'in_progress' ? 'กำลังเข้าไซต์' : 'รอดำเนินการ'}
+                            {awaitsOnsiteFollowup(dispatchProject.activity_logs, sv.id) ? 'งานไม่เสร็จ · รอนัดทำต่อ'
+                              : sv.visit_status === 'completed' ? 'ปิดรอบแล้ว' : sv.visit_status === 'in_progress' ? 'กำลังเข้าไซต์' : 'รอดำเนินการ'}
                           </span>
                         </div>
                         <div className="font-bold text-slate-900 dark:text-white">{sv.visit_scope}</div>
