@@ -273,7 +273,7 @@ const QueueSection: React.FC<{
 // ---------------------------------------------------------------------------
 // Main component
 // ---------------------------------------------------------------------------
-type TabId = 'counter' | 'scheduler' | 'prep_ready' | 'tracker' | 'onsite_summary';
+type TabId = 'counter' | 'scheduler' | 'prep_ready' | 'tracker' | 'onsite_followups' | 'onsite_summary';
 
 type JobReference = { projectId?: string | null; orderId?: string | null };
 
@@ -1423,7 +1423,6 @@ export const FrontdeskView: React.FC = () => {
     <div className="space-y-3 sm:space-y-6">
       {/* Toast */}
       <ToastBanner message={toast} onClose={() => setToast('')} />
-      <FrontdeskOnsiteFollowups technicians={onsiteTechs} onSaved={showToast} onOpenDispatch={openFollowupDispatch} />
 
       {/* Header */}
       <div className="space-y-2.5 sm:space-y-4">
@@ -1496,8 +1495,7 @@ export const FrontdeskView: React.FC = () => {
           </button>
         </div>
 
-        {/* Navigation Tabs: 1 scrollable row on mobile, 5-col grid on desktop */}
-        <div className="flex overflow-x-auto no-scrollbar lg:grid lg:grid-cols-5 gap-1.5 sm:gap-2 p-1 sm:p-1.5 rounded-2xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08]">
+        <div className="flex overflow-x-auto no-scrollbar xl:grid xl:grid-cols-6 gap-1.5 sm:gap-2 p-1 sm:p-1.5 rounded-2xl bg-slate-100 dark:bg-white/[0.04] border border-slate-200 dark:border-white/[0.08]">
           <button
             type="button"
             onClick={() => setActiveTab('counter')}
@@ -1558,23 +1556,37 @@ export const FrontdeskView: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab('onsite_summary')}
+            onClick={() => setActiveTab('onsite_followups')}
+            aria-pressed={activeTab === 'onsite_followups'}
+            className={`min-h-11 px-3 py-2 sm:min-h-[52px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 whitespace-nowrap flex-shrink-0 ${activeTab === 'onsite_followups'
+              ? 'bg-[#FF6B00] text-black shadow-md'
+              : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/[0.06]'
+              }`}
+          >
+            <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+            <span>5. Onsite ไม่เสร็จ</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setRosterDate(getLocalDateStr(1));
+              setActiveTab('onsite_summary');
+            }}
+            aria-pressed={activeTab === 'onsite_summary'}
             className={`px-3 py-2 sm:px-4 sm:py-3 sm:min-h-[52px] rounded-xl text-xs sm:text-sm font-extrabold transition-all cursor-pointer flex items-center justify-center gap-1.5 sm:gap-2 whitespace-nowrap flex-shrink-0 ${activeTab === 'onsite_summary'
               ? 'bg-[#FF6B00] text-black shadow-md'
               : 'text-slate-700 dark:text-slate-200 hover:bg-white/70 dark:hover:bg-white/[0.06]'
               }`}
           >
             <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="sm:hidden">สรุปวันนี้</span>
-            <span className="hidden sm:inline">5. สรุปงานวันนี้</span>
-            <span className={`px-1.5 sm:px-2 py-0.5 rounded-full text-[10px] sm:text-xs font-mono font-black ${
-              activeTab === 'onsite_summary' ? 'bg-black/15 text-black' : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
-            }`}>
-              {todayOnsiteCount}
-            </span>
+            <span>6. สรุปงานพรุ่งนี้</span>
           </button>
         </div>
       </div>
+
+      {activeTab === 'onsite_followups' && (
+        <FrontdeskOnsiteFollowups technicians={onsiteTechs} onSaved={showToast} onOpenDispatch={openFollowupDispatch} />
+      )}
 
       {/* ===================== 1-DAY ADVANCE SCHEDULER TAB ===================== */}
       {activeTab === 'scheduler' && (
@@ -2332,6 +2344,24 @@ export const FrontdeskView: React.FC = () => {
       {/* ===================== ONSITE SUMMARY & PROJECT PROGRESS TAB ===================== */}
       {activeTab === 'onsite_summary' && (
         <div className="space-y-5">
+          <QueueSection
+            icon={<Calendar className="size-5" />}
+            title={`สรุปงานพรุ่งนี้ · ${formatDateDMY(rosterDate)}`}
+            count={dailyRosterGroups.length}
+            accent="sky"
+            emptyText="ยังไม่มีงานลงตารางสำหรับพรุ่งนี้"
+          >
+            <ul className="grid gap-2 md:grid-cols-2">
+              {dailyRosterGroups.map(({ key, refNo, rows }) => (
+                <li key={key} className="min-w-0 space-y-1 rounded-xl border border-slate-200 bg-white p-3 text-sm dark:border-white/10 dark:bg-white/[0.04]">
+                  <p className="break-words font-bold">{refNo} · {rows[0].customerName}</p>
+                  {[...new Set(rows.map(row => `${row.timeSlot} · ${row.techs.join(', ') || 'ยังไม่มอบหมายช่าง'}`))].map(schedule => (
+                    <p key={schedule} className="break-words text-xs text-slate-600 dark:text-slate-300">{schedule}</p>
+                  ))}
+                </li>
+              ))}
+            </ul>
+          </QueueSection>
           {/* Top Summary & Filter Bar */}
           <div className="rounded-2xl border border-slate-200 dark:border-white/[0.08] bg-white dark:bg-white/[0.03] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">

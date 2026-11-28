@@ -12,6 +12,8 @@ interface FollowupJob {
   logs?: ActivityLog[] | null;
 }
 
+type FollowupGroup = { report: OnsiteFollowupReport; jobs: FollowupJob[] };
+
 export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch }: {
   technicians: UserAccount[];
   onSaved: (message: string) => void;
@@ -53,7 +55,7 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch 
     )
   ];
 
-  const groups = new Map<string, { report: OnsiteFollowupReport; jobs: FollowupJob[] }>();
+  const groups = new Map<string, FollowupGroup>();
   for (const job of jobs) {
     const report = getOnsiteFollowup(job.logs, job.target.kind === 'project' ? job.target.visitId : undefined);
     if (report?.status !== 'awaiting_schedule') continue;
@@ -62,6 +64,13 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch 
     else groups.set(report.report_id, { report, jobs: [job] });
   }
   const selected = selectedId ? groups.get(selectedId) : undefined;
+  const groupsByTechnician = new Map<string, FollowupGroup[]>();
+  for (const group of groups.values()) {
+    const technician = group.report.reported_by?.trim() || 'ไม่ระบุผู้แจ้ง';
+    const technicianJobs = groupsByTechnician.get(technician);
+    if (technicianJobs) technicianJobs.push(group);
+    else groupsByTechnician.set(technician, [group]);
+  }
   // Report dates use the local calendar. A follow-up can be scheduled starting the next day.
   const minDate = selected && selected.report.reported_date >= getLocalDateStr()
     ? getLocalDateStr(1)
@@ -88,31 +97,41 @@ export function FrontdeskOnsiteFollowups({ technicians, onSaved, onOpenDispatch 
     }
   }
 
-  if (!groups.size) return null;
   return (
     <section aria-label="งาน Onsite ที่ต้องนัดต่อ" className="space-y-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 dark:border-amber-500/40 dark:bg-amber-500/10">
       <h2 className="font-extrabold">งาน Onsite ไม่เสร็จ · รอนัดทำต่อ ({groups.size})</h2>
-      <div className="grid gap-3 md:grid-cols-2">
-        {[...groups.values()].map(({ report, jobs: groupJobs }) => (
-          <article key={report.report_id} className="space-y-2 rounded-xl bg-white p-3 dark:bg-slate-900">
-            <h3 className="font-bold">{groupJobs[0].title}</h3>
-            <p className="text-sm">{groupJobs.map(job => job.detail).join(' · ')}</p>
-            <p className="text-sm">รอบที่ {report.round} ไม่เสร็จ · แจ้งโดย {report.reported_by} · {formatDateDMY(report.reported_date)}</p>
-            <p className="whitespace-pre-wrap break-words text-sm">{report.report_note}</p>
-            <button type="button" disabled={readOnly} className={modalPrimaryBtnClass} onClick={() => {
-              if (groupJobs[0].target.kind !== 'project') {
-                onOpenDispatch(groupJobs.map(job => job.target), report);
-                return;
-              }
-              setSelectedId(report.report_id);
-              setDate(report.reported_date >= getLocalDateStr() ? getLocalDateStr(1) : getLocalDateStr());
-              setTimeSlot('ทั้งวัน');
-              setTechs([]);
-              setError('');
-            }}>{groupJobs[0].target.kind === 'project' ? 'นัดงาน' : 'ส่งงาน'}รอบที่ {report.round + 1}</button>
-          </article>
-        ))}
-      </div>
+      {!groups.size && <p className="text-sm text-slate-600 dark:text-slate-300">ไม่มีงาน Onsite ที่รอนัดทำต่อ</p>}
+      {[...groupsByTechnician].sort(([a], [b]) => a.localeCompare(b, 'th')).map(([technician, technicianJobs]) => (
+        <section key={technician} className="space-y-2 border-t border-amber-200 pt-3 dark:border-amber-500/25">
+          <h3 className="flex flex-wrap items-center gap-2 break-words font-bold">
+            {technician}
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-900 dark:bg-amber-900/60 dark:text-amber-100">
+              {technicianJobs.length} งาน
+            </span>
+          </h3>
+          <div className="grid gap-3 md:grid-cols-2">
+            {technicianJobs.map(({ report, jobs: groupJobs }) => (
+              <article key={report.report_id} className="min-w-0 space-y-2 break-words rounded-xl bg-white p-3 dark:bg-slate-900">
+                <h4 className="font-bold">{groupJobs[0].title}</h4>
+                <p className="text-sm">{groupJobs.map(job => job.detail).join(' · ')}</p>
+                <p className="text-sm">รอบที่ {report.round} ไม่เสร็จ · {formatDateDMY(report.reported_date)}</p>
+                <p className="whitespace-pre-wrap text-sm">{report.report_note}</p>
+                <button type="button" disabled={readOnly} className={modalPrimaryBtnClass} onClick={() => {
+                  if (groupJobs[0].target.kind !== 'project') {
+                    onOpenDispatch(groupJobs.map(job => job.target), report);
+                    return;
+                  }
+                  setSelectedId(report.report_id);
+                  setDate(report.reported_date >= getLocalDateStr() ? getLocalDateStr(1) : getLocalDateStr());
+                  setTimeSlot('ทั้งวัน');
+                  setTechs([]);
+                  setError('');
+                }}>{groupJobs[0].target.kind === 'project' ? 'นัดงาน' : 'ส่งงาน'}รอบที่ {report.round + 1}</button>
+              </article>
+            ))}
+          </div>
+        </section>
+      ))}
       {selected && (
         <Modal open onClose={() => { if (!saving) setSelectedId(undefined); }}
           title={`มอบหมายงาน Onsite รอบที่ ${selected.report.round + 1}`} subtitle={selected.jobs[0].title}>
