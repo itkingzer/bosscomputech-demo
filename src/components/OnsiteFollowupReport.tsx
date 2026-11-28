@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useState, type FormEvent, type ReactNode } from 'react';
 import { useApp } from '../context/AppContext';
 import { useDepartmentReadOnly } from '../context/DepartmentAccess';
 import { newUuid } from '../utils/domainHelpers';
@@ -7,12 +7,13 @@ import { modalInputClass, modalLabelClass, modalSecondaryBtnClass } from './ui/M
 
 const incompleteButtonClass = 'inline-flex min-h-11 items-center justify-center rounded-xl bg-red-900 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-red-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-50';
 
-export function OnsiteFollowupReport({ targets, round, previousNote, onSaved, disabled }: {
+export function OnsiteFollowupReport({ targets, round, previousNote, onSaved, disabled, children }: {
   targets: OnsiteFollowupTarget[];
   round: number;
   previousNote?: string;
   onSaved: () => void;
   disabled?: boolean;
+  children?: ReactNode;
 }) {
   const { saveOnsiteFollowup } = useApp();
   const readOnly = useDepartmentReadOnly();
@@ -44,10 +45,12 @@ export function OnsiteFollowupReport({ targets, round, previousNote, onSaved, di
 
   return (
     <div className="space-y-2">
-      {!readOnly && !open && (
-        <div className="flex justify-end">
-          <button type="button" className={incompleteButtonClass} disabled={disabled} onClick={() => setOpen(true)}>งานไม่เสร็จ</button>
-        </div>
+      {readOnly ? children : (
+        <fieldset disabled={saving} className="grid min-w-0 grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-2">
+          <button type="button" className={incompleteButtonClass} disabled={disabled} aria-expanded={open}
+            onClick={() => setOpen(value => !value)}>งานไม่เสร็จ</button>
+          {children}
+        </fieldset>
       )}
       {!readOnly && open && (
         <form onSubmit={submit} className="max-h-[35dvh] space-y-2 overflow-y-auto rounded-xl border border-red-200 p-3 dark:border-red-800">

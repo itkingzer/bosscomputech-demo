@@ -1527,33 +1527,34 @@ export const OnsiteView: React.FC = () => {
               accentClass="border-emerald-500/40"
               footer={
                 <div className="space-y-2">
-                  {!isAccepted ? (
-                    <button disabled={readOnly}
-                      onClick={() => { handleAcceptGroup(group); }}
-                      className={modalPrimaryBtnClass + ' w-full flex items-center justify-center gap-2'}
-                    >
-                      <UserCheck className="w-4 h-4" />
-                      <span>กดรับงานนี้ (Accept Job)</span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => setConfirmDeliveryKey(group.key)}
-                      disabled={readOnly || (savingDelivery || uploadingDeliveryProof || isConfirmingDelivery)}
-                      className="w-full px-5 py-3 bg-gradient-to-r from-emerald-700 to-emerald-800 hover:from-emerald-800 active:scale-95 text-white font-extrabold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 border border-white/20 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      <CheckCircle className="w-4 h-4" />
-                      <span>{group.delivery_mode === 'drop_off'
-                        ? `ส่งมอบและจบงาน (${group.items.length} เครื่อง)`
-                        : `ส่งมอบ ติดตั้งเสร็จ และจบงาน (${group.items.length} เครื่อง)`}</span>
-                    </button>
-                  )}
                   <OnsiteFollowupReport
                     targets={group.items.map(item => ({ kind: 'item', id: item.id }))}
                     round={followup?.round ?? 1}
                     previousNote={followup?.report_note}
                     disabled={savingDelivery || uploadingDeliveryProof || isConfirmingDelivery}
                     onSaved={() => { closeModal(); notifyFollowupReported(); }}
-                  />
+                  >
+                    {!isAccepted ? (
+                      <button disabled={readOnly}
+                        onClick={() => { handleAcceptGroup(group); }}
+                        className={modalPrimaryBtnClass + ' w-full flex items-center justify-center gap-2'}
+                      >
+                        <UserCheck className="w-4 h-4" />
+                        <span>กดรับงานนี้ (Accept Job)</span>
+                      </button>
+                    ) : (
+                      <button
+                        onClick={() => setConfirmDeliveryKey(group.key)}
+                        disabled={readOnly || (savingDelivery || uploadingDeliveryProof || isConfirmingDelivery)}
+                        className="w-full px-5 py-3 bg-gradient-to-r from-emerald-700 to-emerald-800 hover:from-emerald-800 active:scale-95 text-white font-extrabold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/25 border border-white/20 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        <CheckCircle className="w-4 h-4" />
+                        <span>{group.delivery_mode === 'drop_off'
+                          ? `ส่งมอบและจบงาน (${group.items.length} เครื่อง)`
+                          : `ส่งมอบ ติดตั้งเสร็จ และจบงาน (${group.items.length} เครื่อง)`}</span>
+                      </button>
+                    )}
+                  </OnsiteFollowupReport>
                   <button
                     disabled={readOnly || (savingDelivery || isConfirmingDelivery)}
                     onClick={() => {
@@ -1771,30 +1772,31 @@ export const OnsiteView: React.FC = () => {
             accentClass={isReturn ? 'border-cyan-500/40' : 'border-amber-500/40'}
             footer={
               <div className="space-y-2">
-                {isReturn ? (
-                  <button disabled={readOnly || savingDelivery}
-                    onClick={() => handleReturnConfirm(ticket.id, ticket.ticket_no)}
-                    className="w-full py-3 bg-gradient-to-r from-cyan-600 to-cyan-700 hover:from-cyan-500 active:scale-95 text-white font-bold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/25 border border-white/20"
-                  >
-                    <CheckCircle className="w-4 h-4" />
-                    <span>ส่งมอบเครื่องซ่อมเสร็จสิ้น (ปิดงาน)</span>
-                  </button>
-                ) : (
-                  <button disabled={readOnly}
-                    onClick={() => { handleOpenPickupForJob(ticket); closeModal(); }}
-                    className="w-full px-5 py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 active:scale-95 text-black font-extrabold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 border border-white/20"
-                  >
-                    <Smartphone className="w-4 h-4" />
-                    <span>รับเครื่องกลับซ่อมที่ร้าน (ส่งเข้าคิวช่างซ่อม)</span>
-                  </button>
-                )}
                 <OnsiteFollowupReport
                   targets={[{ kind: 'repair', id: ticket.id }]}
                   round={followup?.round ?? 1}
                   previousNote={followup?.report_note}
                   disabled={savingDelivery}
                   onSaved={() => { closeModal(); notifyFollowupReported(); }}
-                />
+                >
+                  {isReturn ? (
+                    <button disabled={readOnly || savingDelivery}
+                      onClick={() => handleReturnConfirm(ticket.id, ticket.ticket_no)}
+                      className="w-full py-3 bg-gradient-to-r from-cyan-600 to-cyan-700 hover:from-cyan-500 active:scale-95 text-white font-bold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-cyan-600/25 border border-white/20"
+                    >
+                      <CheckCircle className="w-4 h-4" />
+                      <span>ส่งมอบเครื่องซ่อมเสร็จสิ้น (ปิดงาน)</span>
+                    </button>
+                  ) : (
+                    <button disabled={readOnly}
+                      onClick={() => { handleOpenPickupForJob(ticket); closeModal(); }}
+                      className="w-full px-5 py-3 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-400 active:scale-95 text-black font-extrabold rounded-xl text-sm transition cursor-pointer flex items-center justify-center gap-2 shadow-lg shadow-amber-500/25 border border-white/20"
+                    >
+                      <Smartphone className="w-4 h-4" />
+                      <span>รับเครื่องกลับซ่อมที่ร้าน (ส่งเข้าคิวช่างซ่อม)</span>
+                    </button>
+                  )}
+                </OnsiteFollowupReport>
                 {isReturn && (
                   <button disabled={readOnly}
                     onClick={() => {
@@ -2541,34 +2543,6 @@ export const OnsiteView: React.FC = () => {
                               {sv.prep_status === 'prepping' ? 'รอช่างเตรียมของให้ครบก่อนปิดรอบ' : 'รอจัดซื้อและสต๊อกปล่อยของก่อนปิดรอบ'}
                             </div>
                           )}
-                          {!awaitingFollowup && canCompleteSiteVisit(sv) && (
-                            <div className="flex justify-end pt-1">
-                              <button disabled={readOnly}
-                                type="button"
-                                onClick={async () => {
-                                  try {
-                                    const completed = await updateSiteVisit(activeProject.id, sv.id, {
-                                      visit_status: 'completed',
-                                      prep_status: 'dispatched',
-                                      progress_note: dailyNoteInput.trim() || `ปิดรอบเข้าไซต์ ${formatDateDMY(sv.visit_date)} เรียบร้อย`,
-                                      photo_urls: dailyPhotosInput
-                                    });
-                                    setToast(completed
-                                      ? `ปิดรอบเข้าไซต์ ${sv.id} (${formatDateDMY(sv.visit_date)}) เรียบร้อยแล้ว`
-                                      : 'สถานะรอบเปลี่ยนแล้ว กรุณาตรวจสอบก่อนปิดรอบอีกครั้ง');
-                                  } catch {
-                                    setToast('บันทึกการปิดรอบไม่สำเร็จ กรุณาลองอีกครั้ง');
-                                  } finally {
-                                    setTimeout(() => setToast(''), 4000);
-                                  }
-                                }}
-                                className="flex min-h-12 items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
-                              >
-                                <CheckCircle className="w-3.5 h-3.5" />
-                                <span>ปิดรอบเข้าไซต์นี้ (Complete Visit)</span>
-                              </button>
-                            </div>
-                          )}
                           {!awaitingFollowup && sv.visit_status !== 'completed' && (
                             <OnsiteFollowupReport
                               key={`${sv.id}:${followup?.round ?? 1}`}
@@ -2576,7 +2550,34 @@ export const OnsiteView: React.FC = () => {
                               round={followup?.round ?? 1}
                               previousNote={followup?.report_note}
                               onSaved={notifyFollowupReported}
-                            />
+                            >
+                              {canCompleteSiteVisit(sv) && (
+                                <button disabled={readOnly}
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      const completed = await updateSiteVisit(activeProject.id, sv.id, {
+                                        visit_status: 'completed',
+                                        prep_status: 'dispatched',
+                                        progress_note: dailyNoteInput.trim() || `ปิดรอบเข้าไซต์ ${formatDateDMY(sv.visit_date)} เรียบร้อย`,
+                                        photo_urls: dailyPhotosInput
+                                      });
+                                      setToast(completed
+                                        ? `ปิดรอบเข้าไซต์ ${sv.id} (${formatDateDMY(sv.visit_date)}) เรียบร้อยแล้ว`
+                                        : 'สถานะรอบเปลี่ยนแล้ว กรุณาตรวจสอบก่อนปิดรอบอีกครั้ง');
+                                    } catch {
+                                      setToast('บันทึกการปิดรอบไม่สำเร็จ กรุณาลองอีกครั้ง');
+                                    } finally {
+                                      setTimeout(() => setToast(''), 4000);
+                                    }
+                                  }}
+                                  className="flex w-full min-h-12 justify-center items-center gap-2 rounded-xl bg-emerald-700 px-4 py-2 text-sm font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                                >
+                                  <CheckCircle className="w-3.5 h-3.5" />
+                                  <span>ปิดรอบเข้าไซต์นี้ (Complete Visit)</span>
+                                </button>
+                              )}
+                            </OnsiteFollowupReport>
                           )}
                         </div>
                       );
